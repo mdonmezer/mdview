@@ -8,6 +8,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Optional
 
 from fastapi import Body, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -76,8 +77,8 @@ def list_symbols(refresh: bool = False):
 
 
 @app.get("/api/candles")
-def candles(symbol: str, tf: str = "1d", provider: str | None = None,
-            since: int | None = None, refresh: bool = False):
+def candles(symbol: str, tf: str = "1d", provider: Optional[str] = None,
+            since: Optional[int] = None, refresh: bool = False):
     try:
         return get_candles(symbol, tf, provider, since, force=refresh)
     except ValueError as e:
@@ -104,7 +105,7 @@ def put_state(state: dict = Body(...)):
 
 @app.websocket("/ws/live")
 async def live(ws: WebSocket, symbol: str = Query(...), tf: str = Query("1d"),
-               provider: str | None = Query(None)):
+               provider: Optional[str] = Query(None)):
     """Pushes updated/new bars. Free BIST feeds are delayed ~15 min; cadence adapts to session."""
     await ws.accept()
     last = None

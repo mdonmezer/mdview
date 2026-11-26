@@ -1,0 +1,8 @@
+{
+  "name": "Kişisel BIST Charting Terminal",
+  "short_name": "BIST",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#131722",
+  "theme_color": "#131722"
+}
