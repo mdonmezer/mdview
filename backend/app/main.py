@@ -127,7 +127,7 @@ async def live(ws: WebSocket, symbol: str = Query(...), tf: str = Query("1d"),
 if DIST.exists():
     app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
 
-    @app.get("/{path:path}")
+    @app.api_route("/{path:path}", methods=["GET", "HEAD"])
     def spa(path: str):
         f = DIST / path
         if path and f.is_file():
