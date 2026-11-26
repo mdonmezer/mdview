@@ -64,7 +64,9 @@ def get_candles(symbol: str, tf: str, provider: str | None = None, since: int | 
                 force: bool = False) -> dict:
     symbol = symbol.upper().strip()
     get_tf(tf)
-    chain = [provider] if provider else DEFAULT_CHAIN
+    void_provider = provider
+    del void_provider
+    chain = DEFAULT_CHAIN
     errors = []
     for name in chain:
         if name not in PROVIDERS:

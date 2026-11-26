@@ -14,17 +14,17 @@ interface TopProps {
   symbol: string;
   tf: string;
   chartType: ChartType;
-  provider: string | null;
+  realtime: boolean;
   showVolume: boolean;
   drawOpenMobile: boolean;
   onToggleDrawMobile: () => void;
   onMenu: () => void;
   onTf: (tf: string) => void;
   onChartType: (c: ChartType) => void;
-  onProvider: (p: string | null) => void;
   onVolume: () => void;
   onIndicators: () => void;
   onTemplates: () => void;
+  onLiveModal: () => void;
   onRefresh: () => void;
   synced: string;
 }
@@ -48,11 +48,14 @@ export function TopBar(p: TopProps) {
         <button onClick={p.onTemplates} className="hide-mobile">Şablonlar</button>
         <button className={`hide-mobile ${p.showVolume ? 'on' : ''}`} onClick={p.onVolume}>Hacim</button>
         <span className="spacer" />
-        <select className="hide-mobile" title="Veri kaynağı" value={p.provider ?? ''} onChange={(e) => p.onProvider(e.target.value || null)}>
-          <option value="">Kaynak: Otomatik</option>
-          <option value="tradingview">TradingView</option>
-          <option value="yahoo">Yahoo</option>
-        </select>
+        <button
+          className={p.realtime ? 'on' : ''}
+          title="TradingView BIST Veri Akışı (Canlı / 15dk Gecikmeli Ayarı)"
+          onClick={p.onLiveModal}
+          style={p.realtime ? { borderColor: '#26a69a', color: '#26a69a' } : undefined}
+        >
+          {p.realtime ? '⚡ Canlı' : '⏱ 15dk'}
+        </button>
         <button className="icon" title="Yenile" onClick={p.onRefresh}>⟳</button>
         <span className={`sync ${p.synced}`} title={`Senkron: ${p.synced}`}>●</span>
       </div>

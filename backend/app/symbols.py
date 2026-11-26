@@ -1,8 +1,10 @@
-"""BIST symbol universe. Primary: TradingView public scanner. Cached in SQLite for a day."""
+"""BIST symbol universe (669 BIST stocks & indices bundled + daily TradingView scanner sync)."""
 from __future__ import annotations
 
+import json
 import logging
 import time
+from pathlib import Path
 
 import httpx
 
@@ -11,16 +13,23 @@ from . import storage
 log = logging.getLogger(__name__)
 SCANNER = "https://scanner.tradingview.com/turkey/scan"
 TTL = 24 * 3600
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Origin": "https://www.tradingview.com",
+    "Referer": "https://www.tradingview.com/",
+}
+BUNDLED_PATH = Path(__file__).with_name("bist_symbols.json")
 
-# Minimal fallback so the app works offline on first launch.
-SEED = [
-    ("AKBNK", "Akbank"), ("ASELS", "Aselsan"), ("BIMAS", "BIM Birlesik Magazalar"),
-    ("EREGL", "Eregli Demir Celik"), ("FROTO", "Ford Otosan"), ("GARAN", "Garanti BBVA"),
-    ("ISCTR", "Is Bankasi (C)"), ("KCHOL", "Koc Holding"), ("PGSUS", "Pegasus"),
-    ("SAHOL", "Sabanci Holding"), ("SASA", "Sasa Polyester"), ("SISE", "Sisecam"),
-    ("TCELL", "Turkcell"), ("THYAO", "Turk Hava Yollari"), ("TOASO", "Tofas"),
-    ("TUPRS", "Tupras"), ("YKBNK", "Yapi Kredi"), ("XU100", "BIST 100 Endeksi"),
-]
+
+def _load_bundled() -> list[tuple[str, str, str]]:
+    try:
+        raw = json.loads(BUNDLED_PATH.read_text(encoding="utf-8"))
+        return [(x["symbol"], x["name"], x.get("type", "stock")) for x in raw]
+    except Exception:
+        return [("THYAO", "Turk Hava Yollari", "stock"), ("XU100", "BIST 100 Endeksi", "index")]
+
+
+BUNDLED = _load_bundled()
 
 
 def _fetch_tradingview() -> list[tuple[str, str, str]]:
@@ -30,7 +39,7 @@ def _fetch_tradingview() -> list[tuple[str, str, str]]:
         "range": [0, 5000],
         "sort": {"sortBy": "name", "sortOrder": "asc"},
     }
-    r = httpx.post(SCANNER, json=body, timeout=20)
+    r = httpx.post(SCANNER, json=body, headers=HEADERS, timeout=15)
     r.raise_for_status()
     out = []
     for row in r.json().get("data", []):
@@ -42,17 +51,17 @@ def _fetch_tradingview() -> list[tuple[str, str, str]]:
 
 def get_symbols(force: bool = False) -> list[dict]:
     items, updated = storage.load_symbols()
+    # Always ensure the full 669 bundled BIST symbols are present in SQLite
+    if len(items) < len(BUNDLED):
+        storage.save_symbols(BUNDLED)
+        items, updated = storage.load_symbols()
     if items and not force and time.time() - updated < TTL:
         return items
     try:
         fresh = _fetch_tradingview()
-        idx = [("XU100", "BIST 100 Endeksi", "index"), ("XU030", "BIST 30 Endeksi", "index"),
-               ("XBANK", "BIST Banka Endeksi", "index")]
-        storage.save_symbols(fresh + idx)
-        items, _ = storage.load_symbols()
-    except Exception as e:  # network down -> keep cache / seed
-        log.warning("Sembol listesi alınamadı: %s", e)
-        if not items:
-            storage.save_symbols([(s, n, "stock") for s, n in SEED])
+        if fresh:
+            storage.save_symbols(BUNDLED + fresh)
             items, _ = storage.load_symbols()
+    except Exception as e:
+        log.warning("Sembol listesi güncellenemedi (hazır 669 BIST listesi kullanılıyor): %s", e)
     return items

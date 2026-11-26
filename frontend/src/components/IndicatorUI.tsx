@@ -204,3 +204,80 @@ function hexToRgba(h: string, a: number) {
   const n = parseInt(h.slice(1), 16);
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
 }
+
+export function LiveDataModal(p: {
+  status: { realtime: boolean; username: string | null; mode: string };
+  onSave: (payload: { session_id?: string; session_sign?: string }) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [sessionId, setSessionId] = useState('');
+  const [sessionSign, setSessionSign] = useState('');
+  const [msg, setMsg] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (clear = false) => {
+    setBusy(true);
+    setMsg('Kontrol ediliyor…');
+    try {
+      await p.onSave(clear ? { session_id: '', session_sign: '' } : { session_id: sessionId, session_sign: sessionSign });
+      setMsg(clear ? 'Ücretsiz (15dk gecikmeli) moda geçildi.' : '✓ Gerçek zamanlı TradingView oturumu bağlandı!');
+      if (!clear) { setSessionId(''); setSessionSign(''); }
+    } catch (e) {
+      setMsg('Hata: ' + (e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="modal-bg" onClick={p.onClose}>
+      <div className="modal wide" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h3>⚡ TradingView BIST Canlı Veri Bağlantısı</h3>
+          <button onClick={p.onClose}>✕</button>
+        </div>
+        <div className="row">
+          <span>Aktif Veri Akışı:</span>
+          <b className={p.status.realtime ? 'up' : ''}>
+            {p.status.mode}{p.status.username ? ` (${p.status.username})` : ''}
+          </b>
+        </div>
+        <p className="muted" style={{ margin: '4px 0', lineHeight: 1.45 }}>
+          Sistem yalnızca <b>TradingView BIST</b> veri akışını kullanır (Yahoo Finance devre dışıdır).
+          Varsayılan ücretsiz modda Borsa İstanbul kuralları gereği veriler <b>15 dakika gecikmeli</b> gelir.
+          TradingView hesabınıza aylık <b>$2 Borsa İstanbul (BIST) gerçek zamanlı veri paketi</b> ekleyip
+          tarayıcı çerezlerinizdeki <code>sessionid</code> değerini aşağıya girerseniz veriler <b>0 sn gecikmeyle (anlık)</b> akar:
+        </p>
+        <label className="row">
+          <span>TradingView <code>sessionid</code></span>
+          <input
+            style={{ width: 260 }}
+            placeholder="tarayıcı çerezindeki sessionid değeri"
+            value={sessionId}
+            onChange={(e) => setSessionId(e.target.value)}
+          />
+        </label>
+        <label className="row">
+          <span><code>sessionid_sign</code> (opsiyonel)</span>
+          <input
+            style={{ width: 260 }}
+            placeholder="varsa sessionid_sign çerezi"
+            value={sessionSign}
+            onChange={(e) => setSessionSign(e.target.value)}
+          />
+        </label>
+        <div className="row">
+          <button className="primary" disabled={busy || !sessionId.trim()} onClick={() => submit(false)}>
+            Canlı Oturumu Bağla
+          </button>
+          {p.status.realtime && (
+            <button className="danger" disabled={busy} onClick={() => submit(true)}>
+              Oturumu Kaldır (15dk Moda Dön)
+            </button>
+          )}
+          <span>{msg}</span>
+        </div>
+      </div>
+    </div>
+  );
+}

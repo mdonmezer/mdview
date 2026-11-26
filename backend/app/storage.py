@@ -39,6 +39,8 @@ def init() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     with conn() as c:
         c.executescript(SCHEMA)
+        c.execute("DELETE FROM candles WHERE provider != 'tradingview'")
+        c.execute("DELETE FROM fetch_log WHERE provider != 'tradingview'")
 
 
 @contextmanager

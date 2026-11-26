@@ -1,7 +1,6 @@
 import { standaloneCandles, standaloneSymbols } from './standalone';
 import type { AppState, Bar } from './types';
 
-// Same origin in production (FastAPI serves the app). Falls back to standalone mode if no server is running.
 const BASE = '';
 
 export interface CandleResponse {
@@ -20,15 +19,21 @@ export interface SymbolInfo {
   type: string;
 }
 
+export interface TvAuthStatus {
+  realtime: boolean;
+  username: string | null;
+  mode: string;
+}
+
 export const toBars = (r: CandleResponse): Bar[] =>
   r.bars.map(([time, open, high, low, close, volume]) => ({ time, open, high, low, close, volume }));
 
-const isFileOrStandalone = () => location.protocol === 'file:' || Boolean(window.__BIST_SEED__ && !location.port);
+const isLocalFile = () => location.protocol === 'file:';
 
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
-  if (location.protocol === 'file:') throw new Error('standalone');
+  if (isLocalFile()) throw new Error('standalone');
   const ctrl = new AbortController();
-  const timer = window.setTimeout(() => ctrl.abort(), 3500);
+  const timer = window.setTimeout(() => ctrl.abort(), 25000);
   try {
     const r = await fetch(BASE + url, { ...init, signal: ctrl.signal });
     if (!r.ok) {
@@ -43,29 +48,28 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  candles: async (symbol: string, tf: string, provider?: string | null, since?: number): Promise<CandleResponse> => {
-    if (!isFileOrStandalone()) {
-      try {
-        const q = new URLSearchParams({ symbol, tf });
-        if (provider) q.set('provider', provider);
-        if (since) q.set('since', String(since));
-        return await json<CandleResponse>(`/api/candles?${q}`);
-      } catch {
-        // Backend not running -> fall through to standalone
-      }
-    }
-    return standaloneCandles(symbol, tf);
+  candles: async (symbol: string, tf: string, since?: number): Promise<CandleResponse> => {
+    if (isLocalFile()) return standaloneCandles(symbol, tf);
+    const q = new URLSearchParams({ symbol, tf });
+    if (since) q.set('since', String(since));
+    return await json<CandleResponse>(`/api/candles?${q}`);
   },
   symbols: async (): Promise<SymbolInfo[]> => {
-    if (!isFileOrStandalone()) {
+    if (!isLocalFile()) {
       try {
-        return await json<SymbolInfo[]>('/api/symbols');
+        const list = await json<SymbolInfo[]>('/api/symbols');
+        if (list.length >= 100) return list;
       } catch {
-        // fall through
+        // use bundled 669 BIST symbol universe
       }
     }
     return standaloneSymbols();
   },
+  tvAuthGet: () => json<TvAuthStatus>('/api/tv-auth'),
+  tvAuthSet: (payload: { session_id?: string; session_sign?: string; auth_token?: string }) =>
+    json<TvAuthStatus>('/api/tv-auth', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    }),
   getState: () => json<{ state: AppState | null; updated: number }>('/api/state'),
   putState: (s: AppState) =>
     json<{ updated: number }>('/api/state', {
@@ -74,9 +78,9 @@ export const api = {
 };
 
 /** Live bar updates over WebSocket with auto-reconnect. Returns a close function. */
-export function subscribeLive(symbol: string, tf: string, provider: string | null,
+export function subscribeLive(symbol: string, tf: string,
   onBars: (r: CandleResponse) => void): () => void {
-  if (location.protocol === 'file:' || !location.host) return () => undefined;
+  if (isLocalFile() || !location.host) return () => undefined;
   let ws: WebSocket | null = null;
   let closed = false;
   let timer: number | undefined;
@@ -84,14 +88,13 @@ export function subscribeLive(symbol: string, tf: string, provider: string | nul
     try {
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
       const q = new URLSearchParams({ symbol, tf });
-      if (provider) q.set('provider', provider);
       ws = new WebSocket(`${proto}://${location.host}/ws/live?${q}`);
       ws.onmessage = (ev) => {
         const m = JSON.parse(ev.data);
         if (m.type === 'bars') onBars(m);
       };
       ws.onclose = () => { if (!closed) timer = window.setTimeout(connect, 10000); };
-    } catch { /* ignore in standalone mode */ }
+    } catch { /* ignore */ }
   };
   connect();
   return () => { closed = true; window.clearTimeout(timer); ws?.close(); };

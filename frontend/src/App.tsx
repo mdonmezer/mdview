@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api, subscribeLive, toBars, type CandleResponse, type SymbolInfo } from './api';
+import { api, subscribeLive, toBars, type CandleResponse, type SymbolInfo, type TvAuthStatus } from './api';
 import ChartView, { type Tool } from './chart/ChartView';
-import { CustomIndicatorEditor, IndicatorPicker, SettingsPanel, TemplatesDialog } from './components/IndicatorUI';
+import { CustomIndicatorEditor, IndicatorPicker, LiveDataModal, SettingsPanel, TemplatesDialog } from './components/IndicatorUI';
 import MtfPanel from './components/MtfPanel';
 import Sidebar from './components/Sidebar';
 import { DrawToolbar, TIMEFRAMES, TopBar } from './components/Toolbars';
@@ -39,6 +39,8 @@ export default function App() {
   const [bars, setBars] = useState<Bar[]>([]);
   const [htf, setHtf] = useState<Record<string, Bar[]>>({});
   const [status, setStatus] = useState('Yükleniyor…');
+  const [tvAuth, setTvAuth] = useState<TvAuthStatus>({ realtime: false, username: null, mode: 'Ücretsiz (15dk Gecikmeli)' });
+  const [liveModalOpen, setLiveModalOpen] = useState(false);
   const [tool, setTool] = useState<Tool>('cursor');
   const [drawColor, setDrawColor] = useState('#2962ff');
   const [drawOpenMobile, setDrawOpenMobile] = useState(false);
@@ -50,25 +52,28 @@ export default function App() {
   const [reloadTick, setReloadTick] = useState(0);
 
   useEffect(() => { syncCustom(state.customIndicators); }, [state.customIndicators]);
-  useEffect(() => { api.symbols().then(setSymbols).catch(() => undefined); }, []);
+  useEffect(() => {
+    api.symbols().then(setSymbols).catch(() => undefined);
+    api.tvAuthGet().then(setTvAuth).catch(() => undefined);
+  }, []);
 
-  // Load main candles + subscribe to live updates
+  // Load main candles + subscribe to live updates (exclusively TradingView)
   useEffect(() => {
     let alive = true;
     setStatus('Yükleniyor…');
-    api.candles(state.symbol, state.tf, state.provider).then((r: CandleResponse) => {
+    api.candles(state.symbol, state.tf).then((r: CandleResponse) => {
       if (!alive) return;
       const b = toBars(r);
       setBars(b);
-      const src = r.derived_from ? `${r.provider} (${r.derived_from}→${r.tf})` : r.provider;
+      const src = r.derived_from ? `TradingView (${r.derived_from}→${r.tf})` : 'TradingView';
       setStatus(`${src} · ${b.length} mum${r.market_open ? ' · Seans açık' : ''}`);
     }).catch((e: Error) => alive && setStatus('Hata: ' + e.message));
 
-    const unsub = subscribeLive(state.symbol, state.tf, state.provider, (r) => {
+    const unsub = subscribeLive(state.symbol, state.tf, (r) => {
       if (alive) setBars((old) => mergeBars(old, toBars(r)));
     });
     return () => { alive = false; unsub(); };
-  }, [state.symbol, state.tf, state.provider, reloadTick]);
+  }, [state.symbol, state.tf, reloadTick]);
 
   // Clear old symbol's HTF bars immediately when symbol changes
   useEffect(() => {
@@ -89,13 +94,13 @@ export default function App() {
   useEffect(() => {
     if (!requiredHtf) { setHtf({}); return; }
     let alive = true;
-    Promise.all(requiredHtf.split(',').map((t) => api.candles(state.symbol, t, state.provider).then((r) => [t, toBars(r)] as const)))
+    Promise.all(requiredHtf.split(',').map((t) => api.candles(state.symbol, t).then((r) => [t, toBars(r)] as const)))
       .then((entries) => alive && setHtf(Object.fromEntries(entries)))
       .catch(() => undefined);
     return () => { alive = false; };
-  }, [state.symbol, state.provider, requiredHtf, reloadTick]);
+  }, [state.symbol, requiredHtf, reloadTick]);
 
-  // Indicator computation depends ONLY on bars + indicator configs (NOT htf), preventing chart flash when MTF data arrives
+  // Indicator computation depends ONLY on bars + indicator configs (NOT htf)
   const results = useMemo(() => {
     const out: Record<string, IndicatorResult | { error: string }> = {};
     if (!bars.length) return out;
@@ -121,17 +126,18 @@ export default function App() {
   return (
     <div className="app">
       <TopBar
-        symbol={state.symbol} tf={state.tf} chartType={state.chartType} provider={state.provider}
+        symbol={state.symbol} tf={state.tf} chartType={state.chartType}
+        realtime={tvAuth.realtime}
         showVolume={state.showVolume} synced={synced}
         drawOpenMobile={drawOpenMobile}
         onToggleDrawMobile={() => setDrawOpenMobile((v) => !v)}
         onMenu={() => setSideOpen((o) => !o)}
         onTf={(tf) => update({ tf })}
         onChartType={(chartType) => update({ chartType })}
-        onProvider={(provider) => update({ provider })}
         onVolume={() => update((s) => ({ showVolume: !s.showVolume }))}
         onIndicators={() => setPicker(true)}
         onTemplates={() => setTemplatesOpen(true)}
+        onLiveModal={() => setLiveModalOpen(true)}
         onRefresh={() => setReloadTick((n) => n + 1)}
       />
       <div className="body">
@@ -190,6 +196,17 @@ export default function App() {
           onSave={(templates) => update({ templates })}
           onApply={(t) => { update({ indicators: t.indicators.map((i) => ({ ...i, uid: Math.random().toString(36).slice(2, 10) })) }); setTemplatesOpen(false); }}
           onClose={() => setTemplatesOpen(false)} />
+      )}
+      {liveModalOpen && (
+        <LiveDataModal
+          status={tvAuth}
+          onSave={async (payload) => {
+            const next = await api.tvAuthSet(payload);
+            setTvAuth(next);
+            setReloadTick((n) => n + 1);
+          }}
+          onClose={() => setLiveModalOpen(false)}
+        />
       )}
     </div>
   );

@@ -1,12 +1,15 @@
 """Direct TradingView WebSocket OHLCV provider for BIST instruments.
 
-Uses TradingView's public chart socket (`wss://data.tradingview.com/socket.io/websocket`)
-via `websocket-client`. Requests are serialized with a lock and automatic retry so
-parallel chart + MTF + WebSocket fetches never trigger rate limits or timeouts.
+Uses TradingView's chart socket (`wss://data.tradingview.com/socket.io/websocket`).
+Supports both:
+ - Free guest mode (`unauthorized_user_token`, 15-minute delayed BIST data)
+ - Real-time authenticated mode (when user provides a TradingView `sessionid` or `auth_token`
+   from a TradingView account with the $2/mo BIST Real-Time Data subscription).
 """
 from __future__ import annotations
 
 import json
+import os
 import random
 import re
 import string
@@ -14,14 +17,99 @@ import threading
 import time
 from datetime import datetime, timezone
 
+import httpx
 import pandas as pd
 import websocket
 
+from .. import storage
 from .base import COLS, Provider, ProviderError
 
 WS_URL = "wss://data.tradingview.com/socket.io/websocket?type=chart"
 ORIGIN = "https://www.tradingview.com"
+UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 _tv_lock = threading.Lock()
+
+
+def _resolve_token_from_session(session_id: str, session_sign: str = "") -> dict:
+    cookies = f"sessionid={session_id.strip()}"
+    if session_sign.strip():
+        cookies += f"; sessionid_sign={session_sign.strip()}"
+    r = httpx.get(
+        "https://www.tradingview.com/",
+        headers={"User-Agent": UA, "Cookie": cookies},
+        follow_redirects=True,
+        timeout=15,
+    )
+    r.raise_for_status()
+    html = r.text
+    m_tok = re.search(r'"auth_token"\s*:\s*"([^"]+)"', html)
+    if not m_tok:
+        raise ProviderError("TradingView sessionid geçersiz veya süresi dolmuş (auth_token bulunamadı).")
+    m_user = re.search(r'"username"\s*:\s*"([^"]+)"', html)
+    return {
+        "auth_token": m_tok.group(1),
+        "username": m_user.group(1) if m_user else "TradingView Kullanıcısı",
+        "session_id": session_id.strip(),
+        "session_sign": session_sign.strip(),
+        "updated": time.time(),
+    }
+
+
+def get_tv_auth_status() -> dict:
+    saved, _ = storage.kv_get("tv_auth")
+    if isinstance(saved, dict) and saved.get("auth_token"):
+        return {"realtime": True, "username": saved.get("username", "Aktif"), "mode": "TradingView Canlı Oturum"}
+    env_tok = os.environ.get("TV_AUTH_TOKEN", "").strip()
+    if env_tok:
+        return {"realtime": True, "username": "ENV_TOKEN", "mode": "TradingView Canlı Token"}
+    env_sess = os.environ.get("TV_SESSION_ID", "").strip()
+    if env_sess:
+        try:
+            info = _resolve_token_from_session(env_sess, os.environ.get("TV_SESSION_SIGN", ""))
+            storage.kv_set("tv_auth", info)
+            return {"realtime": True, "username": info["username"], "mode": "TradingView Canlı Oturum"}
+        except Exception:
+            pass
+    return {"realtime": False, "username": None, "mode": "Ücretsiz (15dk Gecikmeli)"}
+
+
+def set_tv_session(session_id: str = "", session_sign: str = "", auth_token: str = "") -> dict:
+    if not session_id.strip() and not auth_token.strip():
+        storage.kv_set("tv_auth", {})
+        return get_tv_auth_status()
+    if auth_token.strip():
+        info = {
+            "auth_token": auth_token.strip(),
+            "username": "Özel Token",
+            "session_id": "",
+            "session_sign": "",
+            "updated": time.time(),
+        }
+    else:
+        info = _resolve_token_from_session(session_id, session_sign)
+    storage.kv_set("tv_auth", info)
+    # Clear fetch_log so next candle request immediately fetches fresh real-time bars
+    with storage.conn() as c:
+        c.execute("DELETE FROM fetch_log")
+    return get_tv_auth_status()
+
+
+def _active_auth_token() -> str:
+    saved, _ = storage.kv_get("tv_auth")
+    if isinstance(saved, dict) and saved.get("auth_token"):
+        # Refresh token from sessionid every 6 hours if session_id is stored
+        if saved.get("session_id") and time.time() - saved.get("updated", 0) > 6 * 3600:
+            try:
+                fresh = _resolve_token_from_session(saved["session_id"], saved.get("session_sign", ""))
+                storage.kv_set("tv_auth", fresh)
+                return fresh["auth_token"]
+            except Exception:
+                pass
+        return saved["auth_token"]
+    env_tok = os.environ.get("TV_AUTH_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    return "unauthorized_user_token"
 
 
 def _pkt(method: str, params: list) -> str:
@@ -67,11 +155,12 @@ class TradingViewProvider(Provider):
         tv_sym = f"BIST:{clean}"
         rows: dict[int, tuple] = {}
         err: str | None = None
+        token = _active_auth_token()
 
         ws = None
         try:
             ws = websocket.create_connection(WS_URL, timeout=12, origin=ORIGIN)
-            ws.send(_pkt("set_auth_token", ["unauthorized_user_token"]))
+            ws.send(_pkt("set_auth_token", [token]))
             ws.send(_pkt("chart_create_session", [cs, ""]))
             cfg = json.dumps({"symbol": tv_sym, "adjustment": "splits", "session": "regular"}, separators=(",", ":"))
             ws.send(_pkt("resolve_symbol", [cs, "ser_1", f"={cfg}"]))
@@ -119,6 +208,10 @@ class TradingViewProvider(Provider):
                     pass
 
         if not rows:
+            # If user's saved auth_token expired, retry once with guest token so chart never breaks
+            if token != "unauthorized_user_token":
+                storage.kv_set("tv_auth", {})
+                return self._fetch_once(symbol, tf, start)
             if err:
                 raise ProviderError(f"tradingview: {err}")
             return self.empty()

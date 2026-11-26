@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from . import storage, symbols
-from .providers import DEFAULT_CHAIN, PROVIDERS, ProviderError
+from .providers import DEFAULT_CHAIN, PROVIDERS, ProviderError, get_tv_auth_status, set_tv_session
 from .service import get_candles, market_open
 from .timeframes import TIMEFRAMES
 
@@ -58,7 +58,24 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], all
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "market_open": market_open()}
+    return {"ok": True, "market_open": market_open(), "tv_auth": get_tv_auth_status()}
+
+
+@app.get("/api/tv-auth")
+def tv_auth_get():
+    return get_tv_auth_status()
+
+
+@app.post("/api/tv-auth")
+def tv_auth_set(payload: dict = Body(...)):
+    try:
+        return set_tv_session(
+            session_id=str(payload.get("session_id", "")),
+            session_sign=str(payload.get("session_sign", "")),
+            auth_token=str(payload.get("auth_token", "")),
+        )
+    except ProviderError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.get("/api/meta")
@@ -68,6 +85,7 @@ def meta():
         "providers": [dict(name=p.name, label=p.label, native=list(p.native), derived=p.derived)
                       for p in PROVIDERS.values()],
         "default_chain": DEFAULT_CHAIN,
+        "tv_auth": get_tv_auth_status(),
     }
 
 
