@@ -12,8 +12,24 @@ import type { Bar } from './types';
 
 function mergeBars(old: Bar[], incoming: Bar[]): Bar[] {
   if (!incoming.length) return old;
+  if (!old.length) return [...incoming].sort((a, b) => a.time - b.time);
   const map = new Map(old.map((b) => [b.time, b]));
-  incoming.forEach((b) => map.set(b.time, b));
+  let changed = false;
+  for (const b of incoming) {
+    const cur = map.get(b.time);
+    if (
+      !cur ||
+      cur.close !== b.close ||
+      cur.high !== b.high ||
+      cur.low !== b.low ||
+      cur.open !== b.open ||
+      cur.volume !== b.volume
+    ) {
+      changed = true;
+      map.set(b.time, b);
+    }
+  }
+  if (!changed) return old;
   return [...map.values()].sort((a, b) => a.time - b.time);
 }
 
@@ -25,6 +41,7 @@ export default function App() {
   const [status, setStatus] = useState('Yükleniyor…');
   const [tool, setTool] = useState<Tool>('cursor');
   const [drawColor, setDrawColor] = useState('#2962ff');
+  const [drawOpenMobile, setDrawOpenMobile] = useState(false);
   const [picker, setPicker] = useState(false);
   const [customOpen, setCustomOpen] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
@@ -53,7 +70,7 @@ export default function App() {
     return () => { alive = false; unsub(); };
   }, [state.symbol, state.tf, state.provider, reloadTick]);
 
-  // Clear old symbol's HTF bars immediately when symbol changes so 600 TL HTF data never mixes with a 6 TL stock
+  // Clear old symbol's HTF bars immediately when symbol changes
   useEffect(() => {
     setHtf({});
   }, [state.symbol]);
@@ -78,17 +95,18 @@ export default function App() {
     return () => { alive = false; };
   }, [state.symbol, state.provider, requiredHtf, reloadTick]);
 
+  // Indicator computation depends ONLY on bars + indicator configs (NOT htf), preventing chart flash when MTF data arrives
   const results = useMemo(() => {
     const out: Record<string, IndicatorResult | { error: string }> = {};
     if (!bars.length) return out;
     for (const inst of state.indicators) {
       const def = getDefinition(inst.defId);
       if (!def) { out[inst.uid] = { error: 'Tanım bulunamadı' }; continue; }
-      try { out[inst.uid] = def.compute(bars, inst.params, { tf: state.tf, htf }); }
+      try { out[inst.uid] = def.compute(bars, inst.params, { tf: state.tf, htf: {} }); }
       catch (e) { out[inst.uid] = { error: (e as Error).message }; }
     }
     return out;
-  }, [bars, htf, state.indicators, state.tf]);
+  }, [bars, state.indicators, state.tf]);
 
   const selectSymbol = useCallback((sym: string) => {
     update((s) => ({ symbol: sym, recent: [sym, ...s.recent.filter((x) => x !== sym)].slice(0, 25) }));
@@ -105,6 +123,8 @@ export default function App() {
       <TopBar
         symbol={state.symbol} tf={state.tf} chartType={state.chartType} provider={state.provider}
         showVolume={state.showVolume} synced={synced}
+        drawOpenMobile={drawOpenMobile}
+        onToggleDrawMobile={() => setDrawOpenMobile((v) => !v)}
         onMenu={() => setSideOpen((o) => !o)}
         onTf={(tf) => update({ tf })}
         onChartType={(chartType) => update({ chartType })}
@@ -115,6 +135,7 @@ export default function App() {
         onRefresh={() => setReloadTick((n) => n + 1)}
       />
       <div className="body">
+        {sideOpen && <div className="backdrop only-mobile" onClick={() => setSideOpen(false)} />}
         <Sidebar
           symbols={symbols} current={state.symbol} favorites={state.favorites} recent={state.recent}
           open={sideOpen} onClose={() => setSideOpen(false)} onSelect={selectSymbol}
@@ -122,8 +143,12 @@ export default function App() {
             favorites: s.favorites.includes(sym) ? s.favorites.filter((x) => x !== sym) : [...s.favorites, sym],
           }))}
         />
-        <DrawToolbar tool={tool} onTool={setTool} color={drawColor} onColor={setDrawColor}
-          onClear={() => update((s) => ({ drawings: { ...s.drawings, [s.symbol]: [] } }))} />
+        <DrawToolbar
+          tool={tool} onTool={(t) => { setTool(t); }}
+          color={drawColor} onColor={setDrawColor}
+          openMobile={drawOpenMobile}
+          onClear={() => update((s) => ({ drawings: { ...s.drawings, [s.symbol]: [] } }))}
+        />
         <main className="center">
           <ChartView
             bars={bars} tf={state.tf} intraday={intraday} symbol={state.symbol}

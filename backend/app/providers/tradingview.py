@@ -1,8 +1,8 @@
 """Direct TradingView WebSocket OHLCV provider for BIST instruments.
 
 Uses TradingView's public chart socket (`wss://data.tradingview.com/socket.io/websocket`)
-via `websocket-client` (pure Python, works on Python 3.9+ including macOS system Python).
-No heavy `borsapy` dependency required.
+via `websocket-client`. Requests are serialized with a lock and automatic retry so
+parallel chart + MTF + WebSocket fetches never trigger rate limits or timeouts.
 """
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import json
 import random
 import re
 import string
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -20,6 +21,7 @@ from .base import COLS, Provider, ProviderError
 
 WS_URL = "wss://data.tradingview.com/socket.io/websocket?type=chart"
 ORIGIN = "https://www.tradingview.com"
+_tv_lock = threading.Lock()
 
 
 def _pkt(method: str, params: list) -> str:
@@ -29,12 +31,12 @@ def _pkt(method: str, params: list) -> str:
 
 def _bars_needed(tf: str, start: datetime | None) -> int:
     if start is None:
-        return 10000
+        return 7500
     days = max(1, int((datetime.now(timezone.utc) - start.astimezone(timezone.utc)).total_seconds() / 86400) + 2)
     mins = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1h": 60, "4h": 240,
             "1d": 1440, "1w": 10080, "1M": 43200}[tf]
     per_day = 540 if mins < 1440 else 1440
-    return max(20, min(10000, int((days * per_day) / mins) + 10))
+    return max(20, min(7500, int((days * per_day) / mins) + 10))
 
 
 class TradingViewProvider(Provider):
@@ -47,6 +49,17 @@ class TradingViewProvider(Provider):
     derived = {"2h": "1h"}
 
     def fetch(self, symbol: str, tf: str, start: datetime | None) -> pd.DataFrame:
+        last_err: Exception | None = None
+        for attempt in range(2):
+            try:
+                with _tv_lock:
+                    return self._fetch_once(symbol, tf, start)
+            except ProviderError as e:
+                last_err = e
+                time.sleep(0.3 * (attempt + 1))
+        raise last_err or ProviderError("tradingview: bağlantı hatası")
+
+    def _fetch_once(self, symbol: str, tf: str, start: datetime | None) -> pd.DataFrame:
         tv_tf = self.native[tf]
         n_bars = _bars_needed(tf, start)
         cs = "cs_" + "".join(random.choices(string.ascii_lowercase + string.digits, k=12))
@@ -57,14 +70,14 @@ class TradingViewProvider(Provider):
 
         ws = None
         try:
-            ws = websocket.create_connection(WS_URL, timeout=15, origin=ORIGIN)
+            ws = websocket.create_connection(WS_URL, timeout=12, origin=ORIGIN)
             ws.send(_pkt("set_auth_token", ["unauthorized_user_token"]))
             ws.send(_pkt("chart_create_session", [cs, ""]))
             cfg = json.dumps({"symbol": tv_sym, "adjustment": "splits", "session": "regular"}, separators=(",", ":"))
             ws.send(_pkt("resolve_symbol", [cs, "ser_1", f"={cfg}"]))
             ws.send(_pkt("create_series", [cs, "$prices", "s1", "ser_1", tv_tf, n_bars, ""]))
 
-            deadline = time.time() + 15
+            deadline = time.time() + 12
             done = False
             while time.time() < deadline and not done:
                 raw = ws.recv()

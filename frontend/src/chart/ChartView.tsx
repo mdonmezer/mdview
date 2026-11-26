@@ -87,10 +87,11 @@ export default function ChartView(p: Props) {
     nodes.forEach((el) => {
       const uid = el.dataset.indUid!;
       const plotKey = el.dataset.indPlot!;
+      const label = el.dataset.indLabel ?? '';
       const res = P.results[uid];
       if (!res || 'error' in res) { el.textContent = ''; return; }
       const arr = res[plotKey] as number[] | undefined;
-      el.textContent = arr ? ' ' + fmtNum(arr[idx]) : '';
+      el.textContent = arr ? ` ${label ? label + ':' : ''}${fmtNum(arr[idx])}` : '';
     });
   }, []);
 
@@ -293,18 +294,20 @@ export default function ChartView(p: Props) {
       const paneIndex = def.overlay ? 0 : ++pane;
       const byKey: Record<string, ISeriesApi<SeriesType>> = {};
 
+      const isMrc = def.id === 'mrc';
+      const showExtLines = isMrc && inst.params.displayline !== false && inst.params.drawchannel !== false;
+
       for (const plot of def.plots) {
         const style = inst.styles[plot.key] ?? { color: plot.color, lineWidth: plot.lineWidth ?? 1, visible: true };
         const values = res[plot.key] as number[] | undefined;
         if (!values || !style.visible || values.every((v) => Number.isNaN(v))) continue;
         const colors = plot.colorKey ? (res[plot.colorKey] as string[]) : null;
-        // Overlay bands/lines never override candle auto-scale so candles always fill the screen height cleanly!
+        // Show right-axis price tags for all plots (Mean, R1, S1, R2, S2). If extension priceLines are active, they render the axis tags.
         const common = {
-          lastValueVisible: plot.key === 'meanline' || !def.overlay,
+          lastValueVisible: !showExtLines,
           priceLineVisible: false,
-          title: '',
-          crosshairMarkerVisible: false,
-          ...(def.overlay ? { autoscaleInfoProvider: () => null } : {}),
+          title: plot.label,
+          crosshairMarkerVisible: !isMrc || plot.key === 'meanline',
         };
         let ser: ISeriesApi<SeriesType>;
         if (plot.type === 'histogram') {
@@ -325,41 +328,46 @@ export default function ChartView(p: Props) {
         st.series.push(ser);
       }
 
-      // MRC 8-level gradient zone clouds + horizontal line extensions (displayline)
-      if (def.id === 'mrc' && mainRef.current) {
+      // MRC 8-level gradient zone clouds + R1/S1 green circle markers + horizontal line extensions (Mean, R1, S1, R2, S2)
+      if (isMrc && mainRef.current) {
         const drawchannel = inst.params.drawchannel !== false;
         const displayzone = inst.params.displayzone !== false;
-        if (drawchannel && displayzone) {
+        if (drawchannel) {
+          const u1 = (res.upband1 as number[] | undefined) ?? [];
+          const l1 = (res.loband1 as number[] | undefined) ?? [];
           const u2 = res.upband2 as number[] | undefined;
           const l2 = res.loband2 as number[] | undefined;
           const mr = res.meanrange as number[] | undefined;
           if (u2 && l2 && mr) {
             const grad = new MrcGradientFill();
-            grad.setData(u2, l2, mr, Number(inst.params.zonetransp ?? 60));
+            grad.setData(u1, l1, u2, l2, mr, displayzone, Number(inst.params.zonetransp ?? 60));
             mainRef.current.attachPrimitive(grad);
             st.fills.push({ host: mainRef.current, prim: grad });
           }
         }
-        // Pine rule: if(displayline and enable_mtf and mtf_disp_typ == "Always Display") displayline := false
-        let displayline = inst.params.displayline !== false;
-        if (displayline && inst.params.mtf !== false && inst.params.mtf_disp_typ === 'Always Display') {
-          displayline = false;
-        }
-        if (displayline && p.bars.length) {
+        if (showExtLines && p.bars.length) {
           const last = p.bars.length - 1;
           const extSpecs: [string, string, string][] = [
+            ['upband2', '#ef5350', 'R2'],
+            ['upband1', '#26a69a', 'R1'],
             ['meanline', '#FFCD00', 'Mean'],
-            ['upband1', '#008000', 'R1'],
-            ['loband1', '#008000', 'S1'],
-            ['upband2', '#FF0000', 'R2'],
-            ['loband2', '#FF0000', 'S2'],
+            ['loband1', '#26a69a', 'S1'],
+            ['loband2', '#ef5350', 'S2'],
           ];
           for (const [k, col, lbl] of extSpecs) {
             const ser = byKey[k] ?? mainRef.current;
             const arr = res[k] as number[] | undefined;
             const val = arr?.[last];
-            if (ser && val !== undefined && !Number.isNaN(val)) {
-              ser.createPriceLine({ price: val, color: col, lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: true, title: lbl });
+            const plotStyle = inst.styles[k];
+            if (ser && val !== undefined && !Number.isNaN(val) && plotStyle?.visible !== false) {
+              ser.createPriceLine({
+                price: val,
+                color: plotStyle?.color ?? col,
+                lineWidth: 1,
+                lineStyle: LineStyle.Dotted,
+                axisLabelVisible: true,
+                title: lbl,
+              });
             }
           }
         }
@@ -465,9 +473,10 @@ function LegendRow({ inst, res, idx, p }: { inst: IndicatorInstance; res: Props[
       {res && !err && inst.visible && def.plots.map((pl) => {
         const v = (res as IndicatorResult)[pl.key] as number[] | undefined;
         if (!v || !inst.styles[pl.key]?.visible || v.every((x) => Number.isNaN(x))) return null;
+        const lbl = def.plots.length > 1 ? pl.label : '';
         return (
-          <i key={pl.key} data-ind-uid={inst.uid} data-ind-plot={pl.key} style={{ color: inst.styles[pl.key]?.color ?? pl.color }}>
-            {' '}{fmtNum(v[idx])}
+          <i key={pl.key} data-ind-uid={inst.uid} data-ind-plot={pl.key} data-ind-label={lbl} style={{ color: inst.styles[pl.key]?.color ?? pl.color }}>
+            {' '}{lbl ? `${lbl}:` : ''}{fmtNum(v[idx])}
           </i>
         );
       })}

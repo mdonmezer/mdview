@@ -3,12 +3,27 @@ import { computeMrc, formatMrcPrice, getMrcStat, getMrcTf } from '../indicators/
 import type { Bar, IndicatorInstance } from '../types';
 
 const TF_NAMES: Record<string, string> = {
-  '1m': '1', '5m': '5', '15m': '15', '30m': '30',
-  '1h': '60', '2h': '120', '4h': '240', '1d': 'D', '1w': 'W', '1M': 'M',
+  '1m': '1dk', '5m': '5dk', '15m': '15dk', '30m': '30dk',
+  '1h': '1s', '2h': '2s', '4h': '4s', '1d': 'Günlük (D)', '1w': 'Haftalık (W)', '1M': 'Aylık (M)',
+};
+
+const SHORT_STAT: Record<string, string> = {
+  '3': 'Aşırı Alım (Güçlü)',
+  '2': 'Aşırı Alım',
+  '1': 'Aşırı Alım (Zayıf)',
+  '5': 'Ort. Üstü',
+  '4': 'Ort. Yakın',
+  '0': 'Ortalamada',
+  '-4': 'Ort. Yakın',
+  '-5': 'Ort. Altı',
+  '-1': 'Aşırı Satım (Zayıf)',
+  '-2': 'Aşırı Satım',
+  '-3': 'Aşırı Satım (Güçlü)',
 };
 
 export default function MtfPanel(p: { mrcInst: IndicatorInstance | undefined; currentTf: string; bars: Bar[]; htf: Record<string, Bar[]> }) {
-  const [hoverOpen, setHoverOpen] = useState(false);
+  const isMobileDefault = typeof window !== 'undefined' && window.innerWidth <= 760;
+  const [collapsed, setCollapsed] = useState(isMobileDefault);
   if (!p.mrcInst || !p.mrcInst.visible || p.mrcInst.params.mtf === false || !p.bars.length) return null;
 
   const params = p.mrcInst.params;
@@ -24,78 +39,86 @@ export default function MtfPanel(p: { mrcInst: IndicatorInstance | undefined; cu
   const isWeekly = p.currentTf === '1w';
   const chartClose = p.bars[p.bars.length - 1].close;
 
-  // Build rows following exact Pine Script rules:
-  // tf0 = always; tf1 = not timeframe.ismonthly; tf2 = not timeframe.isweekly and not timeframe.ismonthly
-  const entries: { title: string; bars: Bar[] }[] = [
-    { title: `${TF_NAMES[p.currentTf] ?? p.currentTf} (Current)`, bars: p.bars },
+  const entries: { title: string; shortTf: string; bars: Bar[] }[] = [
+    { title: `${TF_NAMES[p.currentTf] ?? p.currentTf} (Aktif)`, shortTf: TF_NAMES[p.currentTf] ?? p.currentTf, bars: p.bars },
   ];
   if (!isMonthly) {
     const b1 = tf1 === p.currentTf ? p.bars : p.htf[tf1];
-    if (b1?.length) entries.push({ title: TF_NAMES[tf1] ?? tf1, bars: b1 });
+    if (b1?.length) entries.push({ title: TF_NAMES[tf1] ?? tf1, shortTf: TF_NAMES[tf1] ?? tf1, bars: b1 });
   }
   if (!isWeekly && !isMonthly) {
     const b2 = tf2 === p.currentTf ? p.bars : p.htf[tf2];
-    if (b2?.length) entries.push({ title: TF_NAMES[tf2] ?? tf2, bars: b2 });
+    if (b2?.length) entries.push({ title: TF_NAMES[tf2] ?? tf2, shortTf: TF_NAMES[tf2] ?? tf2, bars: b2 });
   }
 
-  if (dispTyp === 'On Hover' && !hoverOpen) {
+  const computedRows = entries.map((e) => {
+    const o = computeMrc(e.bars, params);
+    const i = e.bars.length - 1;
+    const cond = o.condition[i];
+    const mean = o.meanline[i];
+    const dist = ((chartClose - mean) / chartClose) * 100;
+    const cls = cond >= 1 && cond <= 3 ? 'down' : cond <= -1 && cond >= -3 ? 'up' : '';
+    return { ...e, o, i, cond, mean, dist, cls };
+  });
+
+  if (collapsed || dispTyp === 'On Hover') {
     return (
       <div
-        className="mtf-box mtf-badge"
-        onMouseEnter={() => setHoverOpen(true)}
-        onClick={() => setHoverOpen(true)}
-        title="MTF analizini görmek için üzerine gelin veya tıklayın"
+        className="mtf-box mtf-compact"
+        onClick={() => setCollapsed(false)}
+        title="Detaylı MRC MTF tablosunu açmak için dokunun"
       >
-        Check MTF ▾
+        <span className="mtf-tag">MRC MTF</span>
+        {computedRows.map((r, idx) => (
+          <span key={idx} className="mtf-pill">
+            <b>{r.shortTf}:</b>{' '}
+            <span className={r.cls}>{SHORT_STAT[String(r.cond)] ?? '—'}</span>{' '}
+            <small className={r.dist >= 0 ? 'up' : 'down'}>
+              ({Number.isFinite(r.dist) ? `${r.dist >= 0 ? '+' : ''}${r.dist.toFixed(1)}%` : '—'})
+            </small>
+          </span>
+        ))}
+        <span className="mtf-caret">▲</span>
       </div>
     );
   }
 
   return (
-    <div className="mtf-box" onMouseLeave={() => dispTyp === 'On Hover' && setHoverOpen(false)}>
-      <div className="mtf-title">
-        <span>Mean Reversion Channel · Multiple TimeFrame Analysis</span>
-        {dispTyp === 'On Hover' && (
-          <button className="mtf-close" onClick={() => setHoverOpen(false)}>✕</button>
-        )}
+    <div className="mtf-box">
+      <div className="mtf-title" onClick={() => setCollapsed(true)} style={{ cursor: 'pointer' }}>
+        <span>Mean Reversion Channel · Çoklu Zaman Dilimi (MTF)</span>
+        <button className="mtf-close" onClick={(e) => { e.stopPropagation(); setCollapsed(true); }}>▾ Küçült</button>
       </div>
-      <table>
-        <thead>
-          <tr>
-            <th>Timeframe</th>
-            <th>Status</th>
-            <th>Distance from Mean</th>
-            <th>S2</th>
-            <th>S1</th>
-            <th>Mean</th>
-            <th>R1</th>
-            <th>R2</th>
-          </tr>
-        </thead>
-        <tbody>
-          {entries.map((e, idx) => {
-            const o = computeMrc(e.bars, params);
-            const i = e.bars.length - 1;
-            const cond = o.condition[i];
-            const mean = o.meanline[i];
-            // Exact Pine formula: ((close - mtf_meanline) / close) * 100 using current chart close
-            const dist = ((chartClose - mean) / chartClose) * 100;
-            const cls = cond >= 1 && cond <= 3 ? 'down' : cond <= -1 && cond >= -3 ? 'up' : '';
-            return (
+      <div className="mtf-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Periyot</th>
+              <th>Durum</th>
+              <th>Ort. Fark</th>
+              <th>S2 (Dış)</th>
+              <th>S1 (İç)</th>
+              <th>Mean</th>
+              <th>R1 (İç)</th>
+              <th>R2 (Dış)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {computedRows.map((r, idx) => (
               <tr key={idx}>
-                <td><b>{e.title}</b></td>
-                <td className={cls}>{getMrcStat(cond)}</td>
-                <td className={dist >= 0 ? 'up' : 'down'}>{Number.isFinite(dist) ? `${dist.toFixed(2)} %` : '—'}</td>
-                <td className="down">{formatMrcPrice(o.loband2[i])}</td>
-                <td className="up">{formatMrcPrice(o.loband1[i])}</td>
-                <td style={{ color: '#FFCD00' }}>{formatMrcPrice(mean)}</td>
-                <td className="up">{formatMrcPrice(o.upband1[i])}</td>
-                <td className="down">{formatMrcPrice(o.upband2[i])}</td>
+                <td><b>{r.title}</b></td>
+                <td className={r.cls}>{getMrcStat(r.cond)}</td>
+                <td className={r.dist >= 0 ? 'up' : 'down'}>{Number.isFinite(r.dist) ? `${r.dist >= 0 ? '+' : ''}${r.dist.toFixed(2)}%` : '—'}</td>
+                <td className="down">{formatMrcPrice(r.o.loband2[r.i])}</td>
+                <td className="up">{formatMrcPrice(r.o.loband1[r.i])}</td>
+                <td style={{ color: '#FFCD00', fontWeight: 600 }}>{formatMrcPrice(r.mean)}</td>
+                <td className="up">{formatMrcPrice(r.o.upband1[r.i])}</td>
+                <td className="down">{formatMrcPrice(r.o.upband2[r.i])}</td>
               </tr>
-            );
-          })}
-        </tbody>
-      </table>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

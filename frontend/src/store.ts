@@ -1,13 +1,16 @@
 /**
- * App state: persisted to localStorage instantly and synced to the backend (debounced),
- * so favorites, layouts, indicators and drawings are shared between MacBook and iPhone.
+ * App state:
+ *  - Saved immediately to per-device localStorage.
+ *  - Shared workspace settings (favorites, indicators, drawings, templates, customIndicators)
+ *    are synced to the backend (/api/state), while active viewing tab (symbol, tf, chartType)
+ *    is independent per device so having MacBook and iPhone open simultaneously never conflicts.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { getDefinition, newInstance } from './indicators/registry';
 import type { AppState } from './types';
 
-const KEY = 'bist-terminal-state';
+const KEY = 'bist-terminal-state-v2';
 
 export function defaultState(): AppState {
   const mrcDef = getDefinition('mrc')!;
@@ -31,7 +34,10 @@ export function defaultState(): AppState {
 function loadLocal(): AppState {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) return { ...defaultState(), ...JSON.parse(raw) };
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return { ...defaultState(), ...parsed };
+    }
   } catch { /* ignore */ }
   return defaultState();
 }
@@ -42,12 +48,20 @@ export function useAppState() {
   const timer = useRef<number | undefined>(undefined);
   const skipPush = useRef(true);
 
-  // initial pull: server wins if newer
+  // Initial pull: merge shared settings (favorites, indicators, drawings, templates) without hijacking local symbol/tf
   useEffect(() => {
     api.getState().then(({ state: remote }) => {
-      if (remote && remote.updated > loadLocal().updated) {
+      const local = loadLocal();
+      if (remote && remote.updated > local.updated) {
         skipPush.current = true;
-        setState({ ...defaultState(), ...remote });
+        setState((prev) => ({
+          ...defaultState(),
+          ...remote,
+          // Preserve this device's active symbol & timeframe if user already had one open
+          symbol: local.updated > 0 ? prev.symbol : (remote.symbol ?? prev.symbol),
+          tf: local.updated > 0 ? prev.tf : (remote.tf ?? prev.tf),
+          chartType: local.updated > 0 ? prev.chartType : (remote.chartType ?? prev.chartType),
+        }));
       }
     }).catch(() => setSynced('offline'));
   }, []);
@@ -59,7 +73,7 @@ export function useAppState() {
     timer.current = window.setTimeout(() => {
       setSynced('saving');
       api.putState(state).then(() => setSynced('idle')).catch(() => setSynced('offline'));
-    }, 800);
+    }, 1000);
   }, [state]);
 
   const update = useCallback((patch: Partial<AppState> | ((s: AppState) => Partial<AppState>)) => {

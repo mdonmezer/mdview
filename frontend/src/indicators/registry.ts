@@ -68,6 +68,13 @@ export function newInstance(def: IndicatorDefinition): IndicatorInstance {
 export function instanceTitle(inst: IndicatorInstance): string {
   const def = getDefinition(inst.defId);
   if (!def) return inst.defId;
-  const vals = def.params.filter((p) => p.type !== 'boolean').map((p) => inst.params[p.key]);
-  return `${def.shortName}${vals.length ? ' ' + vals.join(' ') : ''}`;
+  if (def.id === 'mrc') {
+    const len = inst.params.length ?? 200;
+    const im = inst.params.innermult ?? 1;
+    const om = inst.params.outermult ?? 2.415;
+    const filt = inst.params.filter && inst.params.filter !== 'SuperSmoother' ? `, ${inst.params.filter}` : '';
+    return `MRC (${len}, ${im}, ${om}${filt})`;
+  }
+  const vals = def.params.filter((p) => p.type !== 'boolean').slice(0, 3).map((p) => inst.params[p.key]);
+  return `${def.shortName}${vals.length ? ' (' + vals.join(', ') + ')' : ''}`;
 }

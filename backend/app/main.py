@@ -106,19 +106,21 @@ def put_state(state: dict = Body(...)):
 @app.websocket("/ws/live")
 async def live(ws: WebSocket, symbol: str = Query(...), tf: str = Query("1d"),
                provider: Optional[str] = Query(None)):
-    """Pushes updated/new bars. Free BIST feeds are delayed ~15 min; cadence adapts to session."""
+    """Pushes updated/new bars. Initial history is loaded via GET /api/candles, so wait before polling."""
     await ws.accept()
     last = None
     try:
         while True:
+            await asyncio.sleep(15 if market_open() else 120)
             try:
                 res = await run_in_threadpool(get_candles, symbol, tf, provider, last)
                 if res["bars"]:
+                    # Only send last 3 bars on live poll to keep payload tiny and fast
+                    res["bars"] = res["bars"][-3:]
                     await ws.send_json({"type": "bars", **res})
                     last = res["bars"][-1][0]
             except Exception as e:
                 await ws.send_json({"type": "error", "message": str(e)})
-            await asyncio.sleep(15 if market_open() else 300)
     except (WebSocketDisconnect, RuntimeError):
         return
 

@@ -212,10 +212,10 @@ export const mrc: IndicatorDefinition = {
   ],
   plots: [
     { key: 'meanline', label: 'Mean', type: 'line', color: '#FFCD00', lineWidth: 2 },
-    { key: 'upband1', label: 'R1', type: 'line', color: 'rgba(0,128,0,0.5)', lineWidth: 1, lineStyle: 1 },
-    { key: 'loband1', label: 'S1', type: 'line', color: 'rgba(0,128,0,0.5)', lineWidth: 1, lineStyle: 1 },
-    { key: 'upband2', label: 'R2', type: 'line', color: 'rgba(255,0,0,0.5)', lineWidth: 1 },
-    { key: 'loband2', label: 'S2', type: 'line', color: 'rgba(255,0,0,0.5)', lineWidth: 1 },
+    { key: 'upband1', label: 'R1', type: 'line', color: '#26a69a', lineWidth: 1, lineStyle: 1 },
+    { key: 'loband1', label: 'S1', type: 'line', color: '#26a69a', lineWidth: 1, lineStyle: 1 },
+    { key: 'upband2', label: 'R2', type: 'line', color: '#ef5350', lineWidth: 1 },
+    { key: 'loband2', label: 'S2', type: 'line', color: '#ef5350', lineWidth: 1 },
   ],
   requires: (p, tf = '1d') => {
     if (p.mtf === false) return [];

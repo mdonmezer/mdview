@@ -130,20 +130,53 @@ const MRC_GRAD_HEX = [
 ] as const;
 
 export class MrcGradientFill extends CanvasPrimitive {
+  private upband1: number[] = [];
+  private loband1: number[] = [];
   private upband2: number[] = [];
   private loband2: number[] = [];
   private meanrange: number[] = [];
+  private showZone = true;
   private alpha = 0.18;
 
   constructor() { super('bottom'); }
 
-  setData(upband2: number[], loband2: number[], meanrange: number[], transp = 60) {
+  setData(
+    upband1: number[],
+    loband1: number[],
+    upband2: number[],
+    loband2: number[],
+    meanrange: number[],
+    showZone = true,
+    transp = 60,
+  ) {
+    this.upband1 = upband1;
+    this.loband1 = loband1;
     this.upband2 = upband2;
     this.loband2 = loband2;
     this.meanrange = meanrange;
-    // Pine transparency 0..100 -> canvas alpha (scaled so 8 stacked bands look like TradingView)
+    this.showZone = showZone;
     this.alpha = Math.max(0.04, Math.min(0.45, ((100 - transp) / 100) * 0.45));
     this.update();
+  }
+
+  /** Ensures R2, R1, Mean, S1, S2 and the gradient zone always fit inside the right price axis viewport! */
+  autoscaleInfo(startTimePoint: number, endTimePoint: number) {
+    const n = this.upband2.length;
+    if (!n) return null;
+    const from = Math.max(0, Math.floor(startTimePoint));
+    const to = Math.min(n - 1, Math.ceil(endTimePoint));
+    let minVal = Infinity;
+    let maxVal = -Infinity;
+    for (let i = from; i <= to; i++) {
+      const u2 = this.upband2[i];
+      const l2 = this.loband2[i];
+      const mr = this.meanrange[i] || 0;
+      const pad = this.showZone ? mr * 1.2 : 0;
+      if (!Number.isNaN(u2) && u2 + pad > maxVal) maxVal = u2 + pad;
+      if (!Number.isNaN(l2) && l2 - pad < minVal) minVal = l2 - pad;
+    }
+    if (!Number.isFinite(minVal) || !Number.isFinite(maxVal) || minVal >= maxVal) return null;
+    return { priceRange: { minValue: minVal, maxValue: maxVal } };
   }
 
   protected draw(ctx: Ctx) {
@@ -157,50 +190,71 @@ export class MrcGradientFill extends CanvasPrimitive {
     const span = to - from;
     const step = span > 1000 ? 4 : span > 500 ? 2 : 1;
 
-    // Precompute screen coordinates once per visible bar for all 9 levels (fast O(N) pass)
-    const xs: number[] = [];
-    const upY: number[][] = Array.from({ length: 9 }, () => []);
-    const loY: number[][] = Array.from({ length: 9 }, () => []);
+    if (this.showZone) {
+      const xs: number[] = [];
+      const upY: number[][] = Array.from({ length: 9 }, () => []);
+      const loY: number[][] = Array.from({ length: 9 }, () => []);
 
-    const pushBar = (i: number) => {
-      const u2 = this.upband2[i], l2 = this.loband2[i], mr = this.meanrange[i];
-      if (Number.isNaN(u2) || Number.isNaN(l2) || Number.isNaN(mr)) return;
-      const x = ts.logicalToCoordinate(i as never);
-      if (x === null) return;
-      const uy: number[] = [];
-      const ly: number[] = [];
-      for (let k = 0; k < 9; k++) {
-        const mult = (4 - k) * 0.5;
-        const yU = this.series!.priceToCoordinate(u2 + mr * mult);
-        const yL = this.series!.priceToCoordinate(l2 - mr * mult);
-        if (yU === null || yL === null) return;
-        uy.push(yU);
-        ly.push(yL);
+      const pushBar = (i: number) => {
+        const u2 = this.upband2[i], l2 = this.loband2[i], mr = this.meanrange[i];
+        if (Number.isNaN(u2) || Number.isNaN(l2) || Number.isNaN(mr)) return;
+        const x = ts.logicalToCoordinate(i as never);
+        if (x === null) return;
+        const uy: number[] = [];
+        const ly: number[] = [];
+        for (let k = 0; k < 9; k++) {
+          const mult = (4 - k) * 0.5;
+          const yU = this.series!.priceToCoordinate(u2 + mr * mult);
+          const yL = this.series!.priceToCoordinate(l2 - mr * mult);
+          if (yU === null || yL === null) return;
+          uy.push(yU);
+          ly.push(yL);
+        }
+        xs.push(x);
+        for (let k = 0; k < 9; k++) { upY[k].push(uy[k]); loY[k].push(ly[k]); }
+      };
+
+      for (let i = from; i <= to; i += step) pushBar(i);
+      if (step > 1 && to >= from) pushBar(to);
+
+      if (xs.length >= 2) {
+        const m = xs.length;
+        for (let k = 0; k < 8; k++) {
+          const [r, g, b] = MRC_GRAD_HEX[k];
+          ctx.fillStyle = `rgba(${r},${g},${b},${this.alpha})`;
+          ctx.beginPath();
+          for (let j = 0; j < m; j++) (j ? ctx.lineTo(xs[j], upY[k][j]) : ctx.moveTo(xs[j], upY[k][j]));
+          for (let j = m - 1; j >= 0; j--) ctx.lineTo(xs[j], upY[k + 1][j]);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.beginPath();
+          for (let j = 0; j < m; j++) (j ? ctx.lineTo(xs[j], loY[k][j]) : ctx.moveTo(xs[j], loY[k][j]));
+          for (let j = m - 1; j >= 0; j--) ctx.lineTo(xs[j], loY[k + 1][j]);
+          ctx.closePath();
+          ctx.fill();
+        }
       }
-      xs.push(x);
-      for (let k = 0; k < 9; k++) { upY[k].push(uy[k]); loY[k].push(ly[k]); }
-    };
+    }
 
-    for (let i = from; i <= to; i += step) pushBar(i);
-    if (step > 1 && to >= from) pushBar(to);
-    if (xs.length < 2) return;
-
-    const m = xs.length;
-    for (let k = 0; k < 8; k++) {
-      const [r, g, b] = MRC_GRAD_HEX[k];
-      ctx.fillStyle = `rgba(${r},${g},${b},${this.alpha})`;
-      // Upper gradient strip k..k+1
-      ctx.beginPath();
-      for (let j = 0; j < m; j++) (j ? ctx.lineTo(xs[j], upY[k][j]) : ctx.moveTo(xs[j], upY[k][j]));
-      for (let j = m - 1; j >= 0; j--) ctx.lineTo(xs[j], upY[k + 1][j]);
-      ctx.closePath();
-      ctx.fill();
-      // Lower gradient strip k..k+1
-      ctx.beginPath();
-      for (let j = 0; j < m; j++) (j ? ctx.lineTo(xs[j], loY[k][j]) : ctx.moveTo(xs[j], loY[k][j]));
-      for (let j = m - 1; j >= 0; j--) ctx.lineTo(xs[j], loY[k + 1][j]);
-      ctx.closePath();
-      ctx.fill();
+    // Draw R1 / S1 green circle markers (matching Pine Script style=plot.style_circles, color=color.green, transp=50)
+    if (this.upband1.length && span < 450) {
+      ctx.fillStyle = 'rgba(38, 166, 154, 0.75)';
+      const radius = span > 220 ? 1.4 : 2.0;
+      for (let i = from; i <= to; i++) {
+        const x = ts.logicalToCoordinate(i as never);
+        if (x === null) continue;
+        const u1 = this.upband1[i];
+        const l1 = this.loband1[i];
+        if (!Number.isNaN(u1)) {
+          const y1 = this.series!.priceToCoordinate(u1);
+          if (y1 !== null) { ctx.beginPath(); ctx.arc(x, y1, radius, 0, Math.PI * 2); ctx.fill(); }
+        }
+        if (!Number.isNaN(l1)) {
+          const y2 = this.series!.priceToCoordinate(l1);
+          if (y2 !== null) { ctx.beginPath(); ctx.arc(x, y2, radius, 0, Math.PI * 2); ctx.fill(); }
+        }
+      }
     }
   }
 }
