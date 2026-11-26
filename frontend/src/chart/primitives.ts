@@ -1,5 +1,8 @@
 /**
- * Custom Lightweight Charts primitives: band fills (MRC channels, BB) and drawing tools.
+ * Custom Lightweight Charts primitives:
+ *  - BandFill: fills area between two plots
+ *  - MrcGradientFill: renders the 8-step gradient zone clouds (upband2_1..9 & loband2_1..9) of the original MRC Pine Script
+ *  - DrawingsLayer: trend, ray, hline, vline, channel, fib, rect
  */
 import type {
   IChartApi, IPrimitivePaneRenderer, IPrimitivePaneView, ISeriesApi, ISeriesPrimitive,
@@ -40,6 +43,52 @@ abstract class CanvasPrimitive implements ISeriesPrimitive<Time> {
   protected abstract draw(ctx: Ctx, w: number, h: number): void;
 }
 
+function fillBandSegment(
+  ctx: Ctx,
+  ts: ReturnType<IChartApi['timeScale']>,
+  series: ISeriesApi<SeriesType>,
+  from: number,
+  to: number,
+  top: number[],
+  bottom: number[],
+  color: string,
+) {
+  ctx.fillStyle = color;
+  let seg: [number, number, number][] = [];
+  const flush = () => {
+    if (seg.length > 1) {
+      ctx.beginPath();
+      seg.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      for (let k = seg.length - 1; k >= 0; k--) ctx.lineTo(seg[k][0], seg[k][2]);
+      ctx.closePath();
+      ctx.fill();
+    }
+    seg = [];
+  };
+  // Downsample when zoomed way out (>400 visible bars) for 120 FPS panning
+  const span = to - from;
+  const step = span > 1200 ? 4 : span > 600 ? 2 : 1;
+  for (let i = from; i <= to; i += step) {
+    const a = top[i], b = bottom[i];
+    if (Number.isNaN(a) || Number.isNaN(b)) { flush(); continue; }
+    const x = ts.logicalToCoordinate(i as never);
+    const y1 = series.priceToCoordinate(a);
+    const y2 = series.priceToCoordinate(b);
+    if (x === null || y1 === null || y2 === null) { flush(); continue; }
+    seg.push([x, y1, y2]);
+  }
+  if (step > 1 && to >= from) {
+    const a = top[to], b = bottom[to];
+    if (!Number.isNaN(a) && !Number.isNaN(b)) {
+      const x = ts.logicalToCoordinate(to as never);
+      const y1 = series.priceToCoordinate(a);
+      const y2 = series.priceToCoordinate(b);
+      if (x !== null && y1 !== null && y2 !== null) seg.push([x, y1, y2]);
+    }
+  }
+  flush();
+}
+
 /** Fills the area between two value arrays aligned with `times`. */
 export class BandFill extends CanvasPrimitive {
   private times: number[];
@@ -56,31 +105,103 @@ export class BandFill extends CanvasPrimitive {
   protected draw(ctx: Ctx) {
     const ts = this.chart!.timeScale();
     const range = ts.getVisibleLogicalRange();
-    if (!range) return;
+    if (!range || !this.times.length) return;
     const from = Math.max(0, Math.floor(range.from) - 1);
     const to = Math.min(this.times.length - 1, Math.ceil(range.to) + 1);
-    ctx.fillStyle = this.color;
-    let seg: [number, number, number][] = [];
-    const flush = () => {
-      if (seg.length > 1) {
-        ctx.beginPath();
-        seg.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-        for (let k = seg.length - 1; k >= 0; k--) ctx.lineTo(seg[k][0], seg[k][2]);
-        ctx.closePath();
-        ctx.fill();
-      }
-      seg = [];
-    };
-    for (let i = from; i <= to; i++) {
-      const a = this.top[i], b = this.bottom[i];
-      if (Number.isNaN(a) || Number.isNaN(b)) { flush(); continue; }
+    fillBandSegment(ctx, ts, this.series!, from, to, this.top, this.bottom, this.color);
+  }
+}
+
+/**
+ * Exact 8-step gradient zone fill from ©fareidzulkifli's MRC Pine Script:
+ *   upband2_1..upband2_9 = upband2 + meanrange * 0.5 * (4..-4)
+ *   loband2_1..loband2_9 = loband2 - meanrange * 0.5 * (4..-4)
+ *   color1..color8 = #FF0000, #FF4200, #FF5D00, #FF7400, #FF9700, #FFAE00, #FFC500, #FFCD00
+ */
+const MRC_GRAD_HEX = [
+  [255, 0, 0],
+  [255, 66, 0],
+  [255, 93, 0],
+  [255, 116, 0],
+  [255, 151, 0],
+  [255, 174, 0],
+  [255, 197, 0],
+  [255, 205, 0],
+] as const;
+
+export class MrcGradientFill extends CanvasPrimitive {
+  private upband2: number[] = [];
+  private loband2: number[] = [];
+  private meanrange: number[] = [];
+  private alpha = 0.18;
+
+  constructor() { super('bottom'); }
+
+  setData(upband2: number[], loband2: number[], meanrange: number[], transp = 60) {
+    this.upband2 = upband2;
+    this.loband2 = loband2;
+    this.meanrange = meanrange;
+    // Pine transparency 0..100 -> canvas alpha (scaled so 8 stacked bands look like TradingView)
+    this.alpha = Math.max(0.04, Math.min(0.45, ((100 - transp) / 100) * 0.45));
+    this.update();
+  }
+
+  protected draw(ctx: Ctx) {
+    const n = this.upband2.length;
+    if (!n) return;
+    const ts = this.chart!.timeScale();
+    const range = ts.getVisibleLogicalRange();
+    if (!range) return;
+    const from = Math.max(0, Math.floor(range.from) - 1);
+    const to = Math.min(n - 1, Math.ceil(range.to) + 1);
+    const span = to - from;
+    const step = span > 1000 ? 4 : span > 500 ? 2 : 1;
+
+    // Precompute screen coordinates once per visible bar for all 9 levels (fast O(N) pass)
+    const xs: number[] = [];
+    const upY: number[][] = Array.from({ length: 9 }, () => []);
+    const loY: number[][] = Array.from({ length: 9 }, () => []);
+
+    const pushBar = (i: number) => {
+      const u2 = this.upband2[i], l2 = this.loband2[i], mr = this.meanrange[i];
+      if (Number.isNaN(u2) || Number.isNaN(l2) || Number.isNaN(mr)) return;
       const x = ts.logicalToCoordinate(i as never);
-      const y1 = this.series!.priceToCoordinate(a);
-      const y2 = this.series!.priceToCoordinate(b);
-      if (x === null || y1 === null || y2 === null) { flush(); continue; }
-      seg.push([x, y1, y2]);
+      if (x === null) return;
+      const uy: number[] = [];
+      const ly: number[] = [];
+      for (let k = 0; k < 9; k++) {
+        const mult = (4 - k) * 0.5;
+        const yU = this.series!.priceToCoordinate(u2 + mr * mult);
+        const yL = this.series!.priceToCoordinate(l2 - mr * mult);
+        if (yU === null || yL === null) return;
+        uy.push(yU);
+        ly.push(yL);
+      }
+      xs.push(x);
+      for (let k = 0; k < 9; k++) { upY[k].push(uy[k]); loY[k].push(ly[k]); }
+    };
+
+    for (let i = from; i <= to; i += step) pushBar(i);
+    if (step > 1 && to >= from) pushBar(to);
+    if (xs.length < 2) return;
+
+    const m = xs.length;
+    for (let k = 0; k < 8; k++) {
+      const [r, g, b] = MRC_GRAD_HEX[k];
+      ctx.fillStyle = `rgba(${r},${g},${b},${this.alpha})`;
+      // Upper gradient strip k..k+1
+      ctx.beginPath();
+      for (let j = 0; j < m; j++) (j ? ctx.lineTo(xs[j], upY[k][j]) : ctx.moveTo(xs[j], upY[k][j]));
+      for (let j = m - 1; j >= 0; j--) ctx.lineTo(xs[j], upY[k + 1][j]);
+      ctx.closePath();
+      ctx.fill();
+      // Lower gradient strip k..k+1
+      ctx.beginPath();
+      for (let j = 0; j < m; j++) (j ? ctx.lineTo(xs[j], loY[k][j]) : ctx.moveTo(xs[j], loY[k][j]));
+      for (let j = m - 1; j >= 0; j--) ctx.lineTo(xs[j], loY[k + 1][j]);
+      ctx.closePath();
+      ctx.fill();
     }
-    flush();
   }
 }
 
@@ -91,10 +212,6 @@ export const TOOL_POINTS: Record<DrawingType, number> = {
 const FIB_LEVELS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.618];
 const FIB_COLORS = ['#787b86', '#f23645', '#ff9800', '#4caf50', '#089981', '#00bcd4', '#787b86', '#2962ff'];
 
-/**
- * Converts between time and x via bar indices so drawings survive timeframe switches
- * (a point drawn on 1h maps to the right place on 1d) and can extend into the future.
- */
 export class TimeIndex {
   bars: Bar[];
   constructor(bars: Bar[]) { this.bars = bars; }
@@ -229,7 +346,6 @@ export class DrawingsLayer extends CanvasPrimitive {
     ctx.fillText(text, x, y);
   }
 
-  /** Returns the id of the drawing near (x, y) in pixels. */
   hit(x: number, y: number, w: number): string | null {
     const distSeg = (p: [number, number], a: [number, number], b: [number, number]) => {
       const dx = b[0] - a[0], dy = b[1] - a[1];

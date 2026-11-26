@@ -1,14 +1,14 @@
 import {
   AreaSeries, BarSeries, CandlestickSeries, ColorType, CrosshairMode, HistogramSeries, LineSeries,
-  LineStyle, createChart, type IChartApi, type ISeriesApi, type MouseEventParams, type SeriesType,
-  type Time, type UTCTimestamp,
+  LineStyle, createChart, type IChartApi, type IPriceLine, type ISeriesApi, type MouseEventParams,
+  type SeriesType, type Time, type UTCTimestamp,
 } from 'lightweight-charts';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getDefinition, instanceTitle } from '../indicators/registry';
 import type { IndicatorResult } from '../indicators/types';
 import type { Bar, ChartType, DrawPoint, Drawing, DrawingType, IndicatorInstance } from '../types';
 import { fmtNum, fmtVol, makeFormatters } from './format';
-import { BandFill, DrawingsLayer, TimeIndex, TOOL_POINTS } from './primitives';
+import { BandFill, DrawingsLayer, MrcGradientFill, TimeIndex, TOOL_POINTS } from './primitives';
 
 export type Tool = 'cursor' | 'eraser' | DrawingType;
 
@@ -47,17 +47,66 @@ function heikin(bars: Bar[]): Bar[] {
 
 export default function ChartView(p: Props) {
   const box = useRef<HTMLDivElement>(null);
+  const ohlcRef = useRef<HTMLSpanElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const mainRef = useRef<ISeriesApi<SeriesType> | null>(null);
   const volRef = useRef<ISeriesApi<'Histogram'> | null>(null);
-  const indRef = useRef<{ series: ISeriesApi<SeriesType>[]; fills: { host: ISeriesApi<SeriesType>; prim: BandFill }[] }>({ series: [], fills: [] });
+  const indRef = useRef<{
+    series: ISeriesApi<SeriesType>[];
+    fills: { host: ISeriesApi<SeriesType>; prim: BandFill | MrcGradientFill }[];
+    priceLines: { host: ISeriesApi<SeriesType>; line: IPriceLine }[];
+  }>({ series: [], fills: [], priceLines: [] });
   const drawLayer = useRef<DrawingsLayer>(new DrawingsLayer(new TimeIndex([])));
-  const [hover, setHover] = useState<number | null>(null);
   const [paneTops, setPaneTops] = useState<number[]>([0]);
   const [selected, setSelected] = useState<string | null>(null);
   const propsRef = useRef(p);
   propsRef.current = p;
   const lastKey = useRef('');
+
+  /** Direct DOM legend updater — 0 React re-renders during 120Hz mouse/touch movement. */
+  const updateLegendDom = useCallback((idx: number) => {
+    const P = propsRef.current;
+    const bar = P.bars[idx];
+    const prev = P.bars[idx - 1];
+    if (ohlcRef.current) {
+      if (!bar) {
+        ohlcRef.current.innerHTML = '';
+      } else {
+        const chg = prev && prev.close ? ((bar.close - prev.close) / prev.close) * 100 : NaN;
+        const cls = (Number.isFinite(chg) ? chg >= 0 : bar.close >= bar.open) ? 'up' : 'down';
+        const chgTxt = Number.isFinite(chg) ? `${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%` : '';
+        ohlcRef.current.className = cls;
+        ohlcRef.current.innerHTML =
+          ` A <i>${fmtNum(bar.open)}</i> Y <i>${fmtNum(bar.high)}</i> D <i>${fmtNum(bar.low)}</i> K <i>${fmtNum(bar.close)}</i> ` +
+          `${chgTxt} <span class="muted">Hac ${fmtVol(bar.volume)}</span>`;
+      }
+    }
+    if (!wrapRef.current) return;
+    const nodes = wrapRef.current.querySelectorAll<HTMLElement>('[data-ind-plot]');
+    nodes.forEach((el) => {
+      const uid = el.dataset.indUid!;
+      const plotKey = el.dataset.indPlot!;
+      const res = P.results[uid];
+      if (!res || 'error' in res) { el.textContent = ''; return; }
+      const arr = res[plotKey] as number[] | undefined;
+      el.textContent = arr ? ' ' + fmtNum(arr[idx]) : '';
+    });
+  }, []);
+
+  /** Reset both vertical price scale (autoScale: true) and horizontal visible range to latest candles. */
+  const autoAlign = useCallback(() => {
+    const chart = chartRef.current;
+    const bars = propsRef.current.bars;
+    if (!chart || !bars.length) return;
+    chart.priceScale('right').applyOptions({ autoScale: true });
+    chart.panes().forEach((pn) => {
+      try { pn.priceScale('right').applyOptions({ autoScale: true }); } catch { /* ignore */ }
+    });
+    const n = bars.length;
+    const visibleCount = Math.min(140, Math.max(40, n));
+    chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - visibleCount), to: n + 8 });
+  }, []);
 
   // ---------- create chart once ----------
   useEffect(() => {
@@ -70,15 +119,42 @@ export default function ChartView(p: Props) {
       },
       grid: { vertLines: { color: '#1e222d' }, horzLines: { color: '#1e222d' } },
       crosshair: { mode: CrosshairMode.Normal },
-      rightPriceScale: { borderColor: '#2a2e39' },
-      timeScale: { borderColor: '#2a2e39', rightOffset: 8, barSpacing: 7, minBarSpacing: 0.3 },
+      rightPriceScale: {
+        borderColor: '#2a2e39',
+        autoScale: true,
+        scaleMargins: { top: 0.08, bottom: 0.18 },
+      },
+      timeScale: {
+        borderColor: '#2a2e39',
+        rightOffset: 8,
+        barSpacing: 8,
+        minBarSpacing: 0.3,
+        shiftVisibleRangeOnNewBar: true,
+      },
+      handleScroll: {
+        mouseWheel: true,
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        vertTouchDrag: true,
+      },
+      handleScale: {
+        axisPressedMouseMove: { time: true, price: true },
+        axisDoubleClickReset: { time: true, price: true },
+        mouseWheel: true,
+        pinch: true,
+      },
+      kineticScroll: { touch: true, mouse: true },
     });
     chartRef.current = chart;
 
+    let rafId = 0;
     const onMove = (e: MouseEventParams<Time>) => {
-      const idx = e.logical !== undefined && e.point ? Math.round(e.logical) : null;
       const n = propsRef.current.bars.length;
-      setHover(idx !== null && idx >= 0 && idx < n ? idx : null);
+      const idx = e.logical !== undefined && e.point ? Math.round(e.logical) : null;
+      const targetIdx = idx !== null && idx >= 0 && idx < n ? idx : n - 1;
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => updateLegendDom(targetIdx));
+
       const dl = drawLayer.current;
       if (dl.draft && e.point && e.logical !== undefined && mainRef.current) {
         const price = mainRef.current.coordinateToPrice(e.point.y);
@@ -117,14 +193,22 @@ export default function ChartView(p: Props) {
       const P = propsRef.current;
       const dl = drawLayer.current;
       if (ev.key === 'Escape') { dl.draft = null; dl.selected = null; setSelected(null); dl.update(); P.onToolDone(); }
+      if ((ev.altKey && (ev.key === 'r' || ev.key === 'R')) || (ev.key === 'a' && !ev.metaKey && !ev.ctrlKey && !(ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement))) {
+        autoAlign();
+      }
       if ((ev.key === 'Delete' || ev.key === 'Backspace') && dl.selected && !(ev.target instanceof HTMLInputElement)) {
         P.onDrawingsChange(P.drawings.filter((d) => d.id !== dl.selected));
         dl.selected = null; setSelected(null);
       }
     };
     window.addEventListener('keydown', onKey);
-    return () => { window.removeEventListener('keydown', onKey); chart.remove(); chartRef.current = null; };
-  }, []);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      window.removeEventListener('keydown', onKey);
+      chart.remove();
+      chartRef.current = null;
+    };
+  }, [autoAlign, updateLegendDom]);
 
   // ---------- time formatting per timeframe ----------
   useEffect(() => {
@@ -165,58 +249,115 @@ export default function ChartView(p: Props) {
 
   const shown = useMemo(() => (p.chartType === 'heikin' ? heikin(p.bars) : p.bars), [p.bars, p.chartType]);
 
+  // ---------- unified candles + indicators update (prevents 600 TL -> 6 TL price scale lock) ----------
   useEffect(() => {
+    const chart = chartRef.current;
     const s = mainRef.current;
-    if (!s) return;
-    const t = (b: Bar) => b.time as UTCTimestamp;
-    if (p.chartType === 'line' || p.chartType === 'area') s.setData(shown.map((b) => ({ time: t(b), value: b.close })));
-    else s.setData(shown.map((b) => ({ time: t(b), open: b.open, high: b.high, low: b.low, close: b.close })));
-    volRef.current?.setData(p.bars.map((b) => ({ time: t(b), value: b.volume, color: b.close >= b.open ? 'rgba(38,166,154,0.45)' : 'rgba(239,83,80,0.45)' })));
-    drawLayer.current.index = new TimeIndex(p.bars);
-    drawLayer.current.update();
+    if (!chart || !s) return;
+
     const key = `${p.symbol}|${p.tf}|${p.chartType}`;
-    if (key !== lastKey.current && p.bars.length) {
-      lastKey.current = key;
-      const n = p.bars.length;
-      chartRef.current!.timeScale().setVisibleLogicalRange({ from: n - 160, to: n + 8 });
-    }
-  }, [shown, p.bars, p.symbol, p.tf, p.chartType, p.showVolume]);
+    const isSymbolOrTfSwitch = key !== lastKey.current;
 
-  // ---------- drawings ----------
-  useEffect(() => { drawLayer.current.set(p.drawings); }, [p.drawings]);
-  useEffect(() => {
-    if (p.tool === 'cursor' || p.tool === 'eraser') { drawLayer.current.draft = null; drawLayer.current.update(); }
-  }, [p.tool]);
-
-  // ---------- indicators ----------
-  useEffect(() => {
-    const chart = chartRef.current!;
+    // 1. Always tear down old indicator series FIRST so old stock's 600 TL overlay lines never lock the 6 TL scale
     const st = indRef.current;
     st.fills.forEach(({ host, prim }) => { try { host.detachPrimitive(prim); } catch { /* removed */ } });
-    st.series.forEach((s) => chart.removeSeries(s));
-    st.series = []; st.fills = [];
+    st.series.forEach((ser) => { try { chart.removeSeries(ser); } catch { /* removed */ } });
+    st.series = []; st.fills = []; st.priceLines = [];
+
+    // 2. Set main price series and volume
+    const t = (b: Bar) => b.time as UTCTimestamp;
+    if (p.chartType === 'line' || p.chartType === 'area') {
+      s.setData(shown.map((b) => ({ time: t(b), value: b.close })));
+    } else {
+      s.setData(shown.map((b) => ({ time: t(b), open: b.open, high: b.high, low: b.low, close: b.close })));
+    }
+    volRef.current?.setData(
+      p.bars.map((b) => ({
+        time: t(b),
+        value: b.volume,
+        color: b.close >= b.open ? 'rgba(38,166,154,0.45)' : 'rgba(239,83,80,0.45)',
+      })),
+    );
+    drawLayer.current.index = new TimeIndex(p.bars);
+    drawLayer.current.update();
+
+    // 3. Add indicator series
     const times = p.bars.map((b) => b.time as UTCTimestamp);
     let pane = 0;
     const heights: number[] = [];
+
     for (const inst of p.indicators) {
       const def = getDefinition(inst.defId);
       const res = p.results[inst.uid];
-      if (!def || !res || 'error' in res || !inst.visible) continue;
+      if (!def || !res || 'error' in res || !inst.visible || !p.bars.length) continue;
       const paneIndex = def.overlay ? 0 : ++pane;
       const byKey: Record<string, ISeriesApi<SeriesType>> = {};
+
       for (const plot of def.plots) {
         const style = inst.styles[plot.key] ?? { color: plot.color, lineWidth: plot.lineWidth ?? 1, visible: true };
         const values = res[plot.key] as number[] | undefined;
         if (!values || !style.visible || values.every((v) => Number.isNaN(v))) continue;
         const colors = plot.colorKey ? (res[plot.colorKey] as string[]) : null;
-        const common = { lastValueVisible: true, priceLineVisible: false, title: '', crosshairMarkerVisible: false };
-        let s: ISeriesApi<SeriesType>;
-        if (plot.type === 'histogram') s = chart.addSeries(HistogramSeries, { ...common, color: style.color }, paneIndex);
-        else s = chart.addSeries(LineSeries, { ...common, color: style.color, lineWidth: style.lineWidth as 1, lineStyle: (plot.lineStyle ?? LineStyle.Solid) as LineStyle }, paneIndex);
-        s.setData(values.map((v, i) => (Number.isNaN(v) ? { time: times[i] } : colors ? { time: times[i], value: v, color: colors[i] } : { time: times[i], value: v })));
-        byKey[plot.key] = s;
-        st.series.push(s);
+        // Overlay bands/lines never override candle auto-scale so candles always fill the screen height cleanly!
+        const common = {
+          lastValueVisible: plot.key === 'meanline' || !def.overlay,
+          priceLineVisible: false,
+          title: '',
+          crosshairMarkerVisible: false,
+          ...(def.overlay ? { autoscaleInfoProvider: () => null } : {}),
+        };
+        let ser: ISeriesApi<SeriesType>;
+        if (plot.type === 'histogram') {
+          ser = chart.addSeries(HistogramSeries, { ...common, color: style.color }, paneIndex);
+        } else {
+          ser = chart.addSeries(
+            LineSeries,
+            { ...common, color: style.color, lineWidth: style.lineWidth as 1, lineStyle: (plot.lineStyle ?? LineStyle.Solid) as LineStyle },
+            paneIndex,
+          );
+        }
+        ser.setData(
+          values.map((v, i) =>
+            Number.isNaN(v) ? { time: times[i] } : colors ? { time: times[i], value: v, color: colors[i] } : { time: times[i], value: v },
+          ),
+        );
+        byKey[plot.key] = ser;
+        st.series.push(ser);
       }
+
+      // MRC 8-level gradient zone clouds + horizontal line extensions (displayline)
+      if (def.id === 'mrc' && mainRef.current) {
+        if (inst.params.displayzone !== false) {
+          const u2 = res.upband2 as number[] | undefined;
+          const l2 = res.loband2 as number[] | undefined;
+          const mr = res.meanrange as number[] | undefined;
+          if (u2 && l2 && mr) {
+            const grad = new MrcGradientFill();
+            grad.setData(u2, l2, mr, Number(inst.params.zonetransp ?? 60));
+            mainRef.current.attachPrimitive(grad);
+            st.fills.push({ host: mainRef.current, prim: grad });
+          }
+        }
+        if (inst.params.displayline !== false && p.bars.length) {
+          const last = p.bars.length - 1;
+          const extSpecs: [string, string, string][] = [
+            ['meanline', '#ffcd00', 'Mean'],
+            ['upband1', '#4caf50', 'R1'],
+            ['loband1', '#4caf50', 'S1'],
+            ['upband2', '#ff5252', 'R2'],
+            ['loband2', '#ff5252', 'S2'],
+          ];
+          for (const [k, col, lbl] of extSpecs) {
+            const ser = byKey[k];
+            const arr = res[k] as number[] | undefined;
+            const val = arr?.[last];
+            if (ser && val !== undefined && !Number.isNaN(val)) {
+              ser.createPriceLine({ price: val, color: col, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: true, title: lbl });
+            }
+          }
+        }
+      }
+
       for (const lv of def.levels ?? []) {
         const host = Object.values(byKey)[0];
         host?.createPriceLine({ price: lv.value, color: lv.color, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false, title: '' });
@@ -232,42 +373,48 @@ export default function ChartView(p: Props) {
       }
       if (paneIndex > 0) heights[paneIndex] = 130;
     }
-    // remove panes left empty, then size sub-panes
+
     const panes = chart.panes();
     for (let i = panes.length - 1; i > pane; i--) chart.removePane(i);
     chart.panes().forEach((pn, i) => { if (i > 0) pn.setHeight(heights[i] ?? 130); });
+
+    // 4. On symbol/timeframe switch, force rightPriceScale autoScale:true and frame latest candles
+    if (isSymbolOrTfSwitch && p.bars.length) {
+      lastKey.current = key;
+      autoAlign();
+      requestAnimationFrame(() => autoAlign());
+    }
+
     requestAnimationFrame(() => {
+      updateLegendDom(p.bars.length - 1);
       const tops: number[] = [];
       let acc = 0;
       chart.panes().forEach((pn) => { tops.push(acc); acc += pn.getHeight() + 1; });
       setPaneTops(tops);
     });
-  }, [p.indicators, p.results, p.bars]);
+  }, [shown, p.bars, p.symbol, p.tf, p.chartType, p.showVolume, p.indicators, p.results, autoAlign, updateLegendDom]);
 
-  // ---------- legend ----------
-  const idx = hover ?? p.bars.length - 1;
-  const bar = p.bars[idx];
-  const prev = p.bars[idx - 1];
-  const chg = bar && prev ? ((bar.close - prev.close) / prev.close) * 100 : NaN;
+  // ---------- drawings ----------
+  useEffect(() => { drawLayer.current.set(p.drawings); }, [p.drawings]);
+  useEffect(() => {
+    if (p.tool === 'cursor' || p.tool === 'eraser') { drawLayer.current.draft = null; drawLayer.current.update(); }
+  }, [p.tool]);
+
+  const lastIdx = Math.max(0, p.bars.length - 1);
   let sub = 0;
 
   return (
-    <div className="chart-wrap">
+    <div ref={wrapRef} className="chart-wrap">
       <div ref={box} className={`chart-box tool-${p.tool}`} />
       <div className="legend" style={{ top: 4 }}>
         <div className="legend-main">
           <b>{p.symbol}</b> <span className="muted">· {p.tf} · {p.status}</span>
-          {bar && (
-            <span className={chg >= 0 ? 'up' : 'down'}>
-              {' '}A <i>{fmtNum(bar.open)}</i> Y <i>{fmtNum(bar.high)}</i> D <i>{fmtNum(bar.low)}</i> K <i>{fmtNum(bar.close)}</i>{' '}
-              {Number.isFinite(chg) && `${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%`} <span className="muted">Hac {fmtVol(bar.volume)}</span>
-            </span>
-          )}
+          <span ref={ohlcRef} />
         </div>
         {p.indicators.map((inst) => {
           const def = getDefinition(inst.defId);
           if (!def?.overlay) return null;
-          return <LegendRow key={inst.uid} inst={inst} res={p.results[inst.uid]} idx={idx} p={p} />;
+          return <LegendRow key={inst.uid} inst={inst} res={p.results[inst.uid]} idx={lastIdx} p={p} />;
         })}
       </div>
       {p.indicators.map((inst) => {
@@ -277,17 +424,20 @@ export default function ChartView(p: Props) {
         if (top === undefined) return null;
         return (
           <div key={inst.uid} className="legend" style={{ top: top + 4 }}>
-            <LegendRow inst={inst} res={p.results[inst.uid]} idx={idx} p={p} />
+            <LegendRow inst={inst} res={p.results[inst.uid]} idx={lastIdx} p={p} />
           </div>
         );
       })}
       {p.indicators.filter((i) => !i.visible && !getDefinition(i.defId)?.overlay).length > 0 && (
         <div className="legend hidden-list">
           {p.indicators.filter((i) => !i.visible && !getDefinition(i.defId)?.overlay).map((inst) => (
-            <LegendRow key={inst.uid} inst={inst} res={undefined} idx={idx} p={p} />
+            <LegendRow key={inst.uid} inst={inst} res={undefined} idx={lastIdx} p={p} />
           ))}
         </div>
       )}
+      <button className="auto-btn" title="Fiyat ve zaman eksenini otomatik hizala (Kısayol: A veya Alt+R)" onClick={autoAlign}>
+        Otomatik (A)
+      </button>
       {selected && (
         <button className="del-drawing" onClick={() => { p.onDrawingsChange(p.drawings.filter((d) => d.id !== selected)); setSelected(null); drawLayer.current.selected = null; }}>
           Çizimi sil
@@ -308,7 +458,11 @@ function LegendRow({ inst, res, idx, p }: { inst: IndicatorInstance; res: Props[
       {res && !err && inst.visible && def.plots.map((pl) => {
         const v = (res as IndicatorResult)[pl.key] as number[] | undefined;
         if (!v || !inst.styles[pl.key]?.visible || v.every((x) => Number.isNaN(x))) return null;
-        return <i key={pl.key} style={{ color: inst.styles[pl.key]?.color ?? pl.color }}> {fmtNum(v[idx])}</i>;
+        return (
+          <i key={pl.key} data-ind-uid={inst.uid} data-ind-plot={pl.key} style={{ color: inst.styles[pl.key]?.color ?? pl.color }}>
+            {' '}{fmtNum(v[idx])}
+          </i>
+        );
       })}
       <span className="legend-btns">
         <button title="Göster/Gizle" onClick={() => p.onToggleIndicator(inst.uid)}>{inst.visible ? '◉' : '○'}</button>

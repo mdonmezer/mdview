@@ -59,7 +59,7 @@ export interface IndicatorDefinition {
   plots: PlotSpec[];
   fills?: FillSpec[];
   levels?: LevelSpec[];
-  /** Extra timeframes this indicator needs (e.g. MRC MTF uses 1d / 1w). */
-  requires?: (params: Record<string, ParamValue>) => string[];
+  /** Extra timeframes this indicator needs (e.g. MRC MTF uses getAutoMtfTfs(tf) or 1d / 1w). */
+  requires?: (params: Record<string, ParamValue>, tf?: string) => string[];
   compute(bars: Bar[], params: Record<string, ParamValue>, ctx: ComputeContext): IndicatorResult;
 }

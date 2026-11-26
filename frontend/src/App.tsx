@@ -53,13 +53,18 @@ export default function App() {
     return () => { alive = false; unsub(); };
   }, [state.symbol, state.tf, state.provider, reloadTick]);
 
-  // Load extra timeframes required by active indicators (e.g. MRC 1d / 1w MTF)
+  // Clear old symbol's HTF bars immediately when symbol changes so 600 TL HTF data never mixes with a 6 TL stock
+  useEffect(() => {
+    setHtf({});
+  }, [state.symbol]);
+
+  // Load extra timeframes required by active indicators (e.g. MRC Auto/Custom MTF)
   const requiredHtf = useMemo(() => {
     const s = new Set<string>();
     for (const inst of state.indicators) {
       if (!inst.visible) continue;
       const def = getDefinition(inst.defId);
-      def?.requires?.(inst.params).forEach((t) => { if (t !== state.tf) s.add(t); });
+      def?.requires?.(inst.params, state.tf).forEach((t) => { if (t !== state.tf) s.add(t); });
     }
     return [...s].sort().join(',');
   }, [state.indicators, state.tf]);

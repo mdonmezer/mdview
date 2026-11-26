@@ -1,13 +1,12 @@
 /**
  * MRC — Mean Reversion Channel (exact port of ©fareidzulkifli's TradingView Pine Script).
  *
- * Includes both `supersmoother` and Ehlers' `SAK_smoothing` (Swiss Army Knife) filters:
- * SuperSmoother, Ehlers EMA, Gaussian, Butterworth, BandStop, SMA, EMA, RMA.
- *
- *   meanline  = type == 'SuperSmoother' ? supersmoother(source, length) : SAK_smoothing(type, source, length)
- *   meanrange = supersmoother(ta.tr, length)
- *   upband1/loband1 = meanline ± meanrange * π * innermult
- *   upband2/loband2 = meanline ± meanrange * π * outermult
+ * Includes:
+ *  - `supersmoother` and Ehlers' `SAK_smoothing` (Swiss Army Knife) filters:
+ *    SuperSmoother, Ehlers EMA, Gaussian, Butterworth, BandStop, SMA, EMA, RMA.
+ *  - 8-step gradient zone clouds (`upband2_1..9` & `loband2_1..9`, `gradsize = 0.5`, `color1..color8`).
+ *  - Horizontal price line extensions (`displayline`).
+ *  - Auto / Custom Multi-TimeFrame resolution (`get_tf(1)`, `get_tf(2)`).
  */
 import type { Bar } from '../../types.ts';
 import * as ta from '../ta.ts';
@@ -109,6 +108,22 @@ export function mrcCondition(b: Bar, mean: number, rng: number, up2: number, lo2
   return 0;
 }
 
+/** Exact port of `get_tf(_lvl)` auto MTF resolution from the original Pine Script. */
+export function getAutoMtfTfs(chartTf: string): [string, string] {
+  switch (chartTf) {
+    case '1m': return ['5m', '15m'];
+    case '5m': return ['15m', '1h'];
+    case '15m':
+    case '30m': return ['1h', '4h'];
+    case '1h':
+    case '2h': return ['4h', '1d'];
+    case '4h': return ['1d', '1w'];
+    case '1d': return ['1w', '1M'];
+    case '1w': return ['1M', '1M'];
+    default: return ['1d', '1w'];
+  }
+}
+
 export const ZONE_LABELS: Record<string, string> = {
   '3': 'Aşırı Alım (Güçlü)',
   '2': 'Aşırı Alım',
@@ -126,6 +141,7 @@ export const ZONE_LABELS: Record<string, string> = {
 const HTF_SECONDS: Record<string, (t: number) => number> = {
   '1d': () => 86400,
   '1w': () => 7 * 86400,
+  '1M': () => 30 * 86400,
 };
 
 export const mrc: IndicatorDefinition = {
@@ -134,31 +150,38 @@ export const mrc: IndicatorDefinition = {
   shortName: 'MRC',
   category: 'Özel',
   overlay: true,
-  description: 'SuperSmoother / Ehlers SAK tabanlı ortalama-dönüş kanalı. Günlük/haftalık MTF analizi.',
+  description: 'SuperSmoother / Ehlers SAK tabanlı ortalama-dönüş kanalı, 8 kademeli gradyan bölge ve MTF analizi.',
   params: [
-    { key: 'source', label: 'Fiyat kaynağı', type: 'source', default: 'hlc3' },
-    { key: 'filter', label: 'Filtre', type: 'select', default: 'SuperSmoother', options: [...MRC_FILTERS] },
-    { key: 'length', label: 'Lookback', type: 'number', default: 200, min: 1, step: 1 },
-    { key: 'innermult', label: 'İç kanal çarpanı', type: 'number', default: 1.0, min: 0.1, step: 0.1 },
-    { key: 'outermult', label: 'Dış kanal çarpanı', type: 'number', default: 2.415, min: 0.1, step: 0.005 },
-    { key: 'mtf', label: 'MTF tablosu (G/H)', type: 'boolean', default: true },
+    { key: 'source', label: 'Price Source', type: 'source', default: 'hlc3' },
+    { key: 'filter', label: 'Filter Type', type: 'select', default: 'SuperSmoother', options: [...MRC_FILTERS] },
+    { key: 'length', label: 'Lookback Period', type: 'number', default: 200, min: 1, step: 1 },
+    { key: 'innermult', label: 'Inner Channel Multiplier', type: 'number', default: 1.0, min: 0.1, step: 0.1 },
+    { key: 'outermult', label: 'Outer Channel Multiplier', type: 'number', default: 2.415, min: 0.1, step: 0.005 },
+    { key: 'displayzone', label: 'Draw Zone (8 Kademe Gradyan)', type: 'boolean', default: true },
+    { key: 'zonetransp', label: 'Zone Transparency (0-100)', type: 'number', default: 60, min: 0, max: 100, step: 5 },
+    { key: 'displayline', label: 'Display Line Extension', type: 'boolean', default: true },
+    { key: 'mtf', label: 'Enable MTF Analysis', type: 'boolean', default: true },
+    { key: 'mtfMode', label: 'MTF Type', type: 'select', default: 'Auto', options: ['Auto', 'Custom (G/H)'] },
     { key: 'htfLine', label: 'Üst periyot ortalaması', type: 'select', default: 'Yok', options: ['Yok', '1d', '1w'] },
   ],
   plots: [
     { key: 'meanline', label: 'Mean', type: 'line', color: '#ffcd00', lineWidth: 2 },
-    { key: 'upband1', label: 'R1 (İç Üst)', type: 'line', color: 'rgba(38,166,154,0.65)', lineWidth: 1, lineStyle: 1 },
-    { key: 'loband1', label: 'S1 (İç Alt)', type: 'line', color: 'rgba(38,166,154,0.65)', lineWidth: 1, lineStyle: 1 },
-    { key: 'upband2', label: 'R2 (Dış Üst)', type: 'line', color: '#ef5350', lineWidth: 2 },
-    { key: 'loband2', label: 'S2 (Dış Alt)', type: 'line', color: '#ef5350', lineWidth: 2 },
+    { key: 'upband1', label: 'R1 (İç Üst)', type: 'line', color: 'rgba(76,175,80,0.75)', lineWidth: 1, lineStyle: 1 },
+    { key: 'loband1', label: 'S1 (İç Alt)', type: 'line', color: 'rgba(76,175,80,0.75)', lineWidth: 1, lineStyle: 1 },
+    { key: 'upband2', label: 'R2 (Dış Üst)', type: 'line', color: 'rgba(255,82,82,0.8)', lineWidth: 1 },
+    { key: 'loband2', label: 'S2 (Dış Alt)', type: 'line', color: 'rgba(255,82,82,0.8)', lineWidth: 1 },
     { key: 'htf', label: 'Üst periyot ortalaması', type: 'line', color: '#b388ff', lineWidth: 2, lineStyle: 2 },
   ],
-  fills: [
-    { key: 'upfill', label: 'Üst bölge dolgusu', from: 'upband1', to: 'upband2', color: 'rgba(255,116,0,0.14)' },
-    { key: 'lofill', label: 'Alt bölge dolgusu', from: 'loband1', to: 'loband2', color: 'rgba(255,116,0,0.14)' },
-  ],
-  requires: (p) => {
+  requires: (p, tf = '1d') => {
     const r = new Set<string>();
-    if (p.mtf) { r.add('1d'); r.add('1w'); }
+    if (p.mtf !== false) {
+      if (p.mtfMode === 'Custom (G/H)') {
+        r.add('1d'); r.add('1w');
+      } else {
+        const [t1, t2] = getAutoMtfTfs(tf);
+        r.add(t1); r.add(t2);
+      }
+    }
     if (p.htfLine && p.htfLine !== 'Yok') r.add(String(p.htfLine));
     return [...r];
   },
@@ -169,7 +192,7 @@ export const mrc: IndicatorDefinition = {
     if (h !== 'Yok' && ctx.htf[h]?.length && ctx.tf !== h) {
       const hb = ctx.htf[h];
       const ho = computeMrc(hb, p);
-      htf = ta.alignHtf(bars.map((b) => b.time), hb.map((b) => b.time), ho.meanline, HTF_SECONDS[h]);
+      htf = ta.alignHtf(bars.map((b) => b.time), hb.map((b) => b.time), ho.meanline, HTF_SECONDS[h] ?? (() => 86400));
     }
     return { ...o, htf };
   },

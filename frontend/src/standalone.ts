@@ -133,29 +133,29 @@ async function tryBrowserYahoo(symbol: string, tf: string): Promise<RawBar[] | n
 }
 
 export async function standaloneCandles(symbol: string, tf: string): Promise<CandleResponse> {
-  const seed = window.__BIST_SEED__?.candles?.[symbol] ?? window.__BIST_SEED__?.candles?.THYAO ?? {};
-  // 1. Direct match in embedded seed
-  if (seed[tf]?.length) {
+  const seed = window.__BIST_SEED__?.candles?.[symbol];
+  // 1. Direct match in embedded seed for this exact symbol
+  if (seed?.[tf]?.length) {
     return {
       symbol, tf, provider: 'yerel-arşiv', derived_from: null,
       errors: [], market_open: false, bars: seed[tf],
     };
   }
-  // 2. Resample from embedded seed (2h from 1h, 1M from 1w/1d)
-  if (tf === '2h' && seed['1h']?.length) {
+  // 2. Resample from embedded seed for this exact symbol (2h from 1h, 1M from 1w/1d)
+  if (tf === '2h' && seed?.['1h']?.length) {
     return {
       symbol, tf, provider: 'yerel-arşiv', derived_from: '1h',
       errors: [], market_open: false, bars: resampleRaw(seed['1h'], '2h'),
     };
   }
-  if (tf === '1M' && (seed['1d']?.length || seed['1w']?.length)) {
+  if (tf === '1M' && (seed?.['1d']?.length || seed?.['1w']?.length)) {
     const base = seed['1d']?.length ? '1d' : '1w';
     return {
       symbol, tf, provider: 'yerel-arşiv', derived_from: base,
       errors: [], market_open: false, bars: resampleRaw(seed[base], '1M'),
     };
   }
-  // 3. Try live browser fetch for other symbols/timeframes
+  // 3. Try live browser fetch for any of the 652 BIST symbols
   const live = await tryBrowserYahoo(symbol, tf);
   if (live?.length) {
     return {
@@ -163,9 +163,10 @@ export async function standaloneCandles(symbol: string, tf: string): Promise<Can
       errors: [], market_open: false, bars: live,
     };
   }
-  // 4. Fallback to 1h or 1d seed so chart is never blank
-  const fallbackTf = seed['1h']?.length ? '1h' : '1d';
-  const fallbackBars = seed[fallbackTf] ?? [];
+  // 4. Fallback to embedded seed if offline
+  const fb = seed ?? window.__BIST_SEED__?.candles?.THYAO ?? {};
+  const fallbackTf = fb['1h']?.length ? '1h' : '1d';
+  const fallbackBars = fb[fallbackTf] ?? [];
   return {
     symbol, tf, provider: 'yerel-arşiv', derived_from: fallbackTf,
     errors: [], market_open: false,

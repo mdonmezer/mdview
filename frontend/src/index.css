@@ -85,6 +85,12 @@ button.danger { border-color: var(--down); color: var(--down); }
 .legend-btns button:hover { color: #fff; }
 .hidden-list { bottom: 32px; top: auto !important; }
 .del-drawing { position: absolute; top: 8px; right: 75px; z-index: 5; background: var(--down); border-color: var(--down); color: #fff; }
+.auto-btn {
+  position: absolute; right: 74px; bottom: 6px; z-index: 5;
+  padding: 2px 7px; font-size: 11px; background: rgba(30, 34, 45, 0.88);
+  border: 1px solid var(--border); color: var(--text); border-radius: 4px;
+}
+.auto-btn:hover { border-color: var(--accent); color: #fff; }
 
 .mtf-box {
   position: absolute; right: 74px; bottom: 34px; z-index: 4;

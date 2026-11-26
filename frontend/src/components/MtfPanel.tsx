@@ -1,20 +1,33 @@
 import { fmtNum } from '../chart/format';
-import { computeMrc, ZONE_LABELS } from '../indicators/defs/mrc';
+import { computeMrc, getAutoMtfTfs, ZONE_LABELS } from '../indicators/defs/mrc';
 import type { Bar, IndicatorInstance } from '../types';
 
+const TF_NAMES: Record<string, string> = {
+  '1m': '1dk', '5m': '5dk', '15m': '15dk', '30m': '30dk',
+  '1h': '1s', '2h': '2s', '4h': '4s', '1d': 'Günlük (D)', '1w': 'Haftalık (W)', '1M': 'Aylık (M)',
+};
+
 export default function MtfPanel(p: { mrcInst: IndicatorInstance | undefined; currentTf: string; bars: Bar[]; htf: Record<string, Bar[]> }) {
-  if (!p.mrcInst || !p.mrcInst.visible || !p.mrcInst.params.mtf) return null;
+  if (!p.mrcInst || !p.mrcInst.visible || p.mrcInst.params.mtf === false) return null;
+  const isCustom = p.mrcInst.params.mtfMode === 'Custom (G/H)';
+  const [tf1, tf2] = isCustom ? ['1d', '1w'] : getAutoMtfTfs(p.currentTf);
+
   const rows: [string, string, Bar[]][] = [
-    ['Grafik (' + p.currentTf + ')', p.currentTf, p.bars],
-    ...(p.currentTf !== '1d' && p.htf['1d'] ? [['Günlük (1d)', '1d', p.htf['1d']] as [string, string, Bar[]]] : []),
-    ...(p.currentTf !== '1w' && p.htf['1w'] ? [['Haftalık (1w)', '1w', p.htf['1w']] as [string, string, Bar[]]] : []),
+    [`${TF_NAMES[p.currentTf] ?? p.currentTf} (Aktif)`, p.currentTf, p.bars],
   ];
+  if (tf1 !== p.currentTf && p.htf[tf1]?.length) {
+    rows.push([TF_NAMES[tf1] ?? tf1, tf1, p.htf[tf1]]);
+  }
+  if (tf2 !== p.currentTf && tf2 !== tf1 && p.htf[tf2]?.length) {
+    rows.push([TF_NAMES[tf2] ?? tf2, tf2, p.htf[tf2]]);
+  }
+
   return (
     <div className="mtf-box">
-      <div className="mtf-title">MRC Çoklu Zaman Dilimi</div>
+      <div className="mtf-title">Mean Reversion Channel · MTF Analizi</div>
       <table>
         <thead>
-          <tr><th>Periyot</th><th>Kapanış</th><th>Fark %</th><th>S2 (Dış)</th><th>S1 (İç)</th><th>Mean</th><th>R1 (İç)</th><th>R2 (Dış)</th><th>Durum</th></tr>
+          <tr><th>Periyot</th><th>Kapanış</th><th>Ort. Uzaklık</th><th>S2 (Dış)</th><th>S1 (İç)</th><th>Mean</th><th>R1 (İç)</th><th>R2 (Dış)</th><th>Durum</th></tr>
         </thead>
         <tbody>
           {rows.map(([label, k, b]) => {

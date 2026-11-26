@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: bist-charting-terminal
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: BIST_DATA_DIR
+        value: /tmp/bist-data
