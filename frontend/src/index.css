@@ -94,14 +94,16 @@ button.danger { border-color: var(--down); color: var(--down); }
 
 .mtf-box {
   position: absolute; right: 74px; bottom: 34px; z-index: 4;
-  background: rgba(30, 34, 45, 0.9); border: 1px solid var(--border); border-radius: 4px;
-  padding: 4px 8px; font-size: 11px; backdrop-filter: blur(4px);
+  background: rgba(19, 23, 34, 0.92); border: 1px solid var(--border); border-radius: 4px;
+  padding: 5px 8px; font-size: 11px; backdrop-filter: blur(4px);
 }
-.mtf-title { font-weight: 600; margin-bottom: 2px; color: #f5a623; }
+.mtf-badge { cursor: pointer; color: #FFCD00; font-weight: 600; }
+.mtf-title { font-weight: 600; margin-bottom: 3px; color: #FFCD00; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mtf-close { border: 0; background: transparent; padding: 0 4px; color: var(--muted); }
 .mtf-box table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
-.mtf-box th, .mtf-box td { padding: 1px 6px; text-align: right; }
-.mtf-box th:first-child, .mtf-box td:first-child { text-align: left; }
-.mtf-box th { color: var(--muted); font-weight: 500; }
+.mtf-box th, .mtf-box td { padding: 2px 6px; text-align: right; }
+.mtf-box th:first-child, .mtf-box td:first-child, .mtf-box th:nth-child(2), .mtf-box td:nth-child(2) { text-align: left; }
+.mtf-box th { color: var(--muted); font-weight: 500; border-bottom: 1px solid var(--border); }
 
 .settings {
   width: 260px; background: var(--panel); border-left: 1px solid var(--border);

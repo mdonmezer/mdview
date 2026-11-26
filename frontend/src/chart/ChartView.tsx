@@ -327,7 +327,9 @@ export default function ChartView(p: Props) {
 
       // MRC 8-level gradient zone clouds + horizontal line extensions (displayline)
       if (def.id === 'mrc' && mainRef.current) {
-        if (inst.params.displayzone !== false) {
+        const drawchannel = inst.params.drawchannel !== false;
+        const displayzone = inst.params.displayzone !== false;
+        if (drawchannel && displayzone) {
           const u2 = res.upband2 as number[] | undefined;
           const l2 = res.loband2 as number[] | undefined;
           const mr = res.meanrange as number[] | undefined;
@@ -338,21 +340,26 @@ export default function ChartView(p: Props) {
             st.fills.push({ host: mainRef.current, prim: grad });
           }
         }
-        if (inst.params.displayline !== false && p.bars.length) {
+        // Pine rule: if(displayline and enable_mtf and mtf_disp_typ == "Always Display") displayline := false
+        let displayline = inst.params.displayline !== false;
+        if (displayline && inst.params.mtf !== false && inst.params.mtf_disp_typ === 'Always Display') {
+          displayline = false;
+        }
+        if (displayline && p.bars.length) {
           const last = p.bars.length - 1;
           const extSpecs: [string, string, string][] = [
-            ['meanline', '#ffcd00', 'Mean'],
-            ['upband1', '#4caf50', 'R1'],
-            ['loband1', '#4caf50', 'S1'],
-            ['upband2', '#ff5252', 'R2'],
-            ['loband2', '#ff5252', 'S2'],
+            ['meanline', '#FFCD00', 'Mean'],
+            ['upband1', '#008000', 'R1'],
+            ['loband1', '#008000', 'S1'],
+            ['upband2', '#FF0000', 'R2'],
+            ['loband2', '#FF0000', 'S2'],
           ];
           for (const [k, col, lbl] of extSpecs) {
-            const ser = byKey[k];
+            const ser = byKey[k] ?? mainRef.current;
             const arr = res[k] as number[] | undefined;
             const val = arr?.[last];
             if (ser && val !== undefined && !Number.isNaN(val)) {
-              ser.createPriceLine({ price: val, color: col, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: true, title: lbl });
+              ser.createPriceLine({ price: val, color: col, lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: true, title: lbl });
             }
           }
         }

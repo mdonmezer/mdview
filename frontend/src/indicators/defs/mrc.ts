@@ -1,12 +1,6 @@
 /**
- * MRC — Mean Reversion Channel (exact port of ©fareidzulkifli's TradingView Pine Script).
- *
- * Includes:
- *  - `supersmoother` and Ehlers' `SAK_smoothing` (Swiss Army Knife) filters:
- *    SuperSmoother, Ehlers EMA, Gaussian, Butterworth, BandStop, SMA, EMA, RMA.
- *  - 8-step gradient zone clouds (`upband2_1..9` & `loband2_1..9`, `gradsize = 0.5`, `color1..color8`).
- *  - Horizontal price line extensions (`displayline`).
- *  - Auto / Custom Multi-TimeFrame resolution (`get_tf(1)`, `get_tf(2)`).
+ * MRC — Mean Reversion Channel - MRI Variant
+ * 1:1 port of ©fareidzulkifli's Pine Script v4 code provided by the user.
  */
 import type { Bar } from '../../types.ts';
 import * as ta from '../ta.ts';
@@ -15,6 +9,8 @@ import type { IndicatorDefinition, ParamValue } from '../types.ts';
 export const MRC_FILTERS = [
   'SuperSmoother', 'Ehlers EMA', 'Gaussian', 'Butterworth', 'BandStop', 'SMA', 'EMA', 'RMA',
 ] as const;
+
+export const MTF_LEVEL_OPTIONS = ['1m', '5m', '15m', '30m', '1h', '2h', '4h', '1d', '1w', '1M'] as const;
 
 export interface MrcOutput {
   meanline: ta.Series;
@@ -26,36 +22,51 @@ export interface MrcOutput {
   condition: ta.Series;
 }
 
-/** Exact port of `SAK_smoothing(_type, _src, _length)` from the MRC Pine Script. */
+/** Exact 1:1 port of `SAK_smoothing(_type, _src, _length)` from the user's Pine Script v4. */
 export function sakSmoothing(type: string, src: ta.Series, len: number): ta.Series {
+  const pi = 2 * Math.asin(1);
   let c0 = 1.0, c1 = 0.0, b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
   let alpha = 0.0, beta = 0.0, gamma = 0.0;
-  const cycle = (2 * Math.PI) / len;
+  const cycle = (2 * pi) / len;
+
   if (type === 'Ehlers EMA') {
     alpha = (Math.cos(cycle) + Math.sin(cycle) - 1) / Math.cos(cycle);
     b0 = alpha; a1 = 1 - alpha;
-  } else if (type === 'Gaussian') {
+  }
+  if (type === 'Gaussian') {
     beta = 2.415 * (1 - Math.cos(cycle));
     alpha = -beta + Math.sqrt(beta * beta + 2 * beta);
-    c0 = alpha * alpha; a1 = 2 * (1 - alpha); a2 = -(1 - alpha) * (1 - alpha);
-  } else if (type === 'Butterworth') {
+    c0 = alpha * alpha;
+    a1 = 2 * (1 - alpha);
+    a2 = -(1 - alpha) * (1 - alpha);
+  }
+  if (type === 'Butterworth') {
     beta = 2.415 * (1 - Math.cos(cycle));
     alpha = -beta + Math.sqrt(beta * beta + 2 * beta);
-    c0 = (alpha * alpha) / 4; b1 = 2; b2 = 1;
-    a1 = 2 * (1 - alpha); a2 = -(1 - alpha) * (1 - alpha);
-  } else if (type === 'BandStop') {
+    c0 = (alpha * alpha) / 4;
+    b1 = 2; b2 = 1;
+    a1 = 2 * (1 - alpha);
+    a2 = -(1 - alpha) * (1 - alpha);
+  }
+  if (type === 'BandStop') {
     beta = Math.cos(cycle);
     gamma = 1 / Math.cos(cycle * 2 * 0.1);
     alpha = gamma - Math.sqrt(gamma * gamma - 1);
-    c0 = (1 + alpha) / 2; b1 = -2 * beta; b2 = 1;
-    a1 = beta * (1 + alpha); a2 = -alpha;
-  } else if (type === 'SMA') {
+    c0 = (1 + alpha) / 2;
+    b1 = -2 * beta; b2 = 1;
+    a1 = beta * (1 + alpha);
+    a2 = -alpha;
+  }
+  if (type === 'SMA') {
     c1 = 1 / len; b0 = 1 / len; a1 = 1;
-  } else if (type === 'EMA') {
+  }
+  if (type === 'EMA') {
     alpha = 2 / (len + 1); b0 = alpha; a1 = 1 - alpha;
-  } else if (type === 'RMA') {
+  }
+  if (type === 'RMA') {
     alpha = 1 / len; b0 = alpha; a1 = 1 - alpha;
   }
+
   const out = new Array(src.length).fill(NaN);
   for (let i = 0; i < src.length; i++) {
     out[i] =
@@ -67,133 +78,160 @@ export function sakSmoothing(type: string, src: ta.Series, len: number): ta.Seri
   return out;
 }
 
+/** Exact 1:1 port of `get_mrc()` from the user's Pine Script v4. */
 export function computeMrc(bars: Bar[], p: Record<string, ParamValue>): MrcOutput {
+  const pi = 2 * Math.asin(1);
   const src = ta.source(bars, String(p.source ?? 'hlc3'));
   const len = Number(p.length ?? 200);
   const type = String(p.filter ?? 'SuperSmoother');
+  const mult = pi * Number(p.innermult ?? 1.0);
+  const mult2 = pi * Number(p.outermult ?? 2.415);
+
   const meanrange = ta.supersmoother(ta.tr(bars, false), len);
   const meanline = type === 'SuperSmoother' ? ta.supersmoother(src, len) : sakSmoothing(type, src, len);
-  const m1 = Math.PI * Number(p.innermult ?? 1.0);
-  const m2 = Math.PI * Number(p.outermult ?? 2.415);
-  const upband1 = meanline.map((m, i) => m + meanrange[i] * m1);
-  const loband1 = meanline.map((m, i) => m - meanrange[i] * m1);
-  const upband2 = meanline.map((m, i) => m + meanrange[i] * m2);
-  const loband2 = meanline.map((m, i) => m - meanrange[i] * m2);
+
+  const upband1 = meanline.map((m, i) => m + meanrange[i] * mult);
+  const loband1 = meanline.map((m, i) => m - meanrange[i] * mult);
+  const upband2 = meanline.map((m, i) => m + meanrange[i] * mult2);
+  const loband2 = meanline.map((m, i) => m - meanrange[i] * mult2);
   const condition = bars.map((b, i) => mrcCondition(b, meanline[i], meanrange[i], upband2[i], loband2[i]));
   return { meanline, meanrange, upband1, loband1, upband2, loband2, condition };
 }
 
-/** Exact port of `get_mrc()` condition codes in the original Pine Script (gradsize = 0.5). */
-export function mrcCondition(b: Bar, mean: number, rng: number, up2: number, lo2: number): number {
-  if (ta.isNa(mean) || ta.isNa(rng)) return 0;
-  const g = 0.5;
-  if (b.close > mean) {
-    const up2_1 = up2 + rng * g * 4;
-    const up2_9 = up2 + rng * g * -4;
-    if (b.high >= up2_9 && b.high < up2) return 1;
-    if (b.high >= up2 && b.high < up2_1) return 2;
-    if (b.high >= up2_1) return 3;
-    if (b.close <= mean + rng) return 4;
-    return 5;
+/** Exact 1:1 port of `-- Check Condition` in `get_mrc()` (gradsize = 0.5). */
+export function mrcCondition(b: Bar, v_meanline: number, v_meanrange: number, v_upband2: number, v_loband2: number): number {
+  if (ta.isNa(v_meanline) || ta.isNa(v_meanrange)) return 0;
+  const gradsize = 0.5;
+  let v_condition = 0;
+  if (b.close > v_meanline) {
+    const v_upband2_1 = v_upband2 + v_meanrange * gradsize * 4;
+    const v_upband2_9 = v_upband2 + v_meanrange * gradsize * -4;
+    if (b.high >= v_upband2_9 && b.high < v_upband2) v_condition = 1;
+    else if (b.high >= v_upband2 && b.high < v_upband2_1) v_condition = 2;
+    else if (b.high >= v_upband2_1) v_condition = 3;
+    else if (b.close <= v_meanline + v_meanrange) v_condition = 4;
+    else v_condition = 5;
   }
-  if (b.close < mean) {
-    const lo2_1 = lo2 - rng * g * 4;
-    const lo2_9 = lo2 - rng * g * -4;
-    if (b.low <= lo2_9 && b.low > lo2) return -1;
-    if (b.low <= lo2 && b.low > lo2_1) return -2;
-    if (b.low <= lo2_1) return -3;
-    if (b.close >= mean + rng) return -4;
-    return -5;
+  if (b.close < v_meanline) {
+    const v_loband2_1 = v_loband2 - v_meanrange * gradsize * 4;
+    const v_loband2_9 = v_loband2 - v_meanrange * gradsize * -4;
+    if (b.low <= v_loband2_9 && b.low > v_loband2) v_condition = -1;
+    else if (b.low <= v_loband2 && b.low > v_loband2_1) v_condition = -2;
+    else if (b.low <= v_loband2_1) v_condition = -3;
+    else if (b.close >= v_meanline + v_meanrange) v_condition = -4;
+    else v_condition = -5;
   }
-  return 0;
+  return v_condition;
 }
 
-/** Exact port of `get_tf(_lvl)` auto MTF resolution from the original Pine Script. */
-export function getAutoMtfTfs(chartTf: string): [string, string] {
-  switch (chartTf) {
-    case '1m': return ['5m', '15m'];
-    case '5m': return ['15m', '1h'];
-    case '15m':
-    case '30m': return ['1h', '4h'];
-    case '1h':
-    case '2h': return ['4h', '1d'];
-    case '4h': return ['1d', '1w'];
-    case '1d': return ['1w', '1M'];
-    case '1w': return ['1M', '1M'];
-    default: return ['1d', '1w'];
+/** Exact 1:1 port of `f_resInMinutes()` and `get_tf(_lvl)` from the user's Pine Script v4. */
+const RES_MINUTES: Record<string, number> = {
+  '1m': 1, '5m': 5, '15m': 15, '30m': 30,
+  '1h': 60, '2h': 120, '4h': 240,
+  '1d': 1440, '1w': 10080, '1M': 60 * 24 * 30.4375,
+};
+
+function normalizeTfCode(code: string): string {
+  const c = code.trim();
+  if (c === 'D' || c === '1D') return '1d';
+  if (c === 'W' || c === '1W') return '1w';
+  if (c === 'M' || c === '1M') return '1M';
+  if (c === '1') return '1m';
+  if (c === '5') return '5m';
+  if (c === '15') return '15m';
+  if (c === '30') return '30m';
+  if (c === '60') return '1h';
+  if (c === '120') return '2h';
+  if (c === '240') return '4h';
+  return c;
+}
+
+export function getMrcTf(chartTf: string, lvl: 1 | 2, mtfTyp: string, custom1: string, custom2: string): string {
+  if (mtfTyp !== 'Auto') {
+    return normalizeTfCode(lvl === 1 ? custom1 : custom2);
+  }
+  const y = RES_MINUTES[chartTf] ?? 1440;
+  if (y < 1) return lvl === 1 ? '1m' : '5m';
+  if (y <= 3) return lvl === 1 ? '5m' : '15m';
+  if (y <= 10) return lvl === 1 ? '15m' : '1h';
+  if (y <= 30) return lvl === 1 ? '1h' : '4h';
+  if (y <= 120) return lvl === 1 ? '4h' : '1d';
+  if (y <= 240) return lvl === 1 ? '1d' : '1w';
+  if (y <= 1440) return lvl === 1 ? '1w' : '1M';
+  if (y <= 10080) return lvl === 1 ? '1M' : chartTf;
+  return chartTf;
+}
+
+/** Exact 1:1 port of `get_stat(_cond)` from the user's Pine Script v4 (with Turkish & English labels). */
+export function getMrcStat(cond: number): string {
+  switch (cond) {
+    case 1: return 'Overbought (Weak) · Aşırı Alım (Zayıf)';
+    case 2: return 'Overbought · Aşırı Alım';
+    case 3: return 'Overbought (Strong) · Aşırı Alım (Güçlü)';
+    case 4: return 'Price Near Mean · Ortalamaya Yakın';
+    case 5: return 'Price Above Mean · Ortalama Üstü';
+    case -1: return 'Oversold (Weak) · Aşırı Satım (Zayıf)';
+    case -2: return 'Oversold · Aşırı Satım';
+    case -3: return 'Oversold (Strong) · Aşırı Satım (Güçlü)';
+    case -4: return 'Price Near Mean · Ortalamaya Yakın';
+    case -5: return 'Price Below Mean · Ortalama Altı';
+    default: return 'Price at Mean Line · Ortalama Çizgisinde';
   }
 }
 
-export const ZONE_LABELS: Record<string, string> = {
-  '3': 'Aşırı Alım (Güçlü)',
-  '2': 'Aşırı Alım',
-  '1': 'Aşırı Alım (Zayıf)',
-  '5': 'Ortalama Üstü',
-  '4': 'Ortalamaya Yakın',
-  '0': 'Ortalama Çizgisinde',
-  '-4': 'Ortalamaya Yakın',
-  '-5': 'Ortalama Altı',
-  '-1': 'Aşırı Satım (Zayıf)',
-  '-2': 'Aşırı Satım',
-  '-3': 'Aşırı Satım (Güçlü)',
-};
-
-const HTF_SECONDS: Record<string, (t: number) => number> = {
-  '1d': () => 86400,
-  '1w': () => 7 * 86400,
-  '1M': () => 30 * 86400,
-};
+/** Exact 1:1 port of `format_price(x)` from the user's Pine Script v4. */
+export function formatMrcPrice(x: number): string {
+  if (Number.isNaN(x)) return '—';
+  if (x > 1000) return x.toFixed(2);
+  if (x > 10) return x.toFixed(3);
+  return x.toFixed(5);
+}
 
 export const mrc: IndicatorDefinition = {
   id: 'mrc',
-  name: 'Mean Reversion Channel',
+  name: 'Mean Reversion Channel - MRI Variant',
   shortName: 'MRC',
   category: 'Özel',
   overlay: true,
-  description: 'SuperSmoother / Ehlers SAK tabanlı ortalama-dönüş kanalı, 8 kademeli gradyan bölge ve MTF analizi.',
+  description: '©fareidzulkifli Mean Reversion Channel — MRI Variant (SuperSmoother / SAK + 8 kademe gradyan + MTF).',
   params: [
     { key: 'source', label: 'Price Source', type: 'source', default: 'hlc3' },
     { key: 'filter', label: 'Filter Type', type: 'select', default: 'SuperSmoother', options: [...MRC_FILTERS] },
     { key: 'length', label: 'Lookback Period', type: 'number', default: 200, min: 1, step: 1 },
-    { key: 'innermult', label: 'Inner Channel Multiplier', type: 'number', default: 1.0, min: 0.1, step: 0.1 },
-    { key: 'outermult', label: 'Outer Channel Multiplier', type: 'number', default: 2.415, min: 0.1, step: 0.005 },
-    { key: 'displayzone', label: 'Draw Zone (8 Kademe Gradyan)', type: 'boolean', default: true },
-    { key: 'zonetransp', label: 'Zone Transparency (0-100)', type: 'number', default: 60, min: 0, max: 100, step: 5 },
+    { key: 'innermult', label: 'Inner Channel Size Multiplier', type: 'number', default: 1.0, min: 0.1, step: 0.1 },
+    { key: 'outermult', label: 'Outer Channel Size Multiplier', type: 'number', default: 2.415, min: 0.1, step: 0.005 },
+    { key: 'drawchannel', label: 'Draw Channel', type: 'boolean', default: true },
+    { key: 'displayzone', label: 'Draw Zone (With Channel)', type: 'boolean', default: true },
+    { key: 'zonetransp', label: 'Zone Transparency', type: 'number', default: 60, min: 0, max: 100, step: 5 },
     { key: 'displayline', label: 'Display Line Extension', type: 'boolean', default: true },
-    { key: 'mtf', label: 'Enable MTF Analysis', type: 'boolean', default: true },
-    { key: 'mtfMode', label: 'MTF Type', type: 'select', default: 'Auto', options: ['Auto', 'Custom (G/H)'] },
-    { key: 'htfLine', label: 'Üst periyot ortalaması', type: 'select', default: 'Yok', options: ['Yok', '1d', '1w'] },
+    { key: 'mtf', label: 'Enable Multiple TimeFrame Analysis', type: 'boolean', default: true },
+    { key: 'mtf_disp_typ', label: 'MTF Display Type', type: 'select', default: 'Always Display', options: ['Always Display', 'On Hover'] },
+    { key: 'mtf_typ', label: 'Multiple TimeFrame Type', type: 'select', default: 'Auto', options: ['Auto', 'Custom'] },
+    { key: 'mtf_lvl1', label: 'Custom MTF Level 1', type: 'select', default: '1d', options: [...MTF_LEVEL_OPTIONS] },
+    { key: 'mtf_lvl2', label: 'Custom MTF Level 2', type: 'select', default: '1w', options: [...MTF_LEVEL_OPTIONS] },
   ],
   plots: [
-    { key: 'meanline', label: 'Mean', type: 'line', color: '#ffcd00', lineWidth: 2 },
-    { key: 'upband1', label: 'R1 (İç Üst)', type: 'line', color: 'rgba(76,175,80,0.75)', lineWidth: 1, lineStyle: 1 },
-    { key: 'loband1', label: 'S1 (İç Alt)', type: 'line', color: 'rgba(76,175,80,0.75)', lineWidth: 1, lineStyle: 1 },
-    { key: 'upband2', label: 'R2 (Dış Üst)', type: 'line', color: 'rgba(255,82,82,0.8)', lineWidth: 1 },
-    { key: 'loband2', label: 'S2 (Dış Alt)', type: 'line', color: 'rgba(255,82,82,0.8)', lineWidth: 1 },
-    { key: 'htf', label: 'Üst periyot ortalaması', type: 'line', color: '#b388ff', lineWidth: 2, lineStyle: 2 },
+    { key: 'meanline', label: 'Mean', type: 'line', color: '#FFCD00', lineWidth: 2 },
+    { key: 'upband1', label: 'R1', type: 'line', color: 'rgba(0,128,0,0.5)', lineWidth: 1, lineStyle: 1 },
+    { key: 'loband1', label: 'S1', type: 'line', color: 'rgba(0,128,0,0.5)', lineWidth: 1, lineStyle: 1 },
+    { key: 'upband2', label: 'R2', type: 'line', color: 'rgba(255,0,0,0.5)', lineWidth: 1 },
+    { key: 'loband2', label: 'S2', type: 'line', color: 'rgba(255,0,0,0.5)', lineWidth: 1 },
   ],
   requires: (p, tf = '1d') => {
-    const r = new Set<string>();
-    if (p.mtf !== false) {
-      if (p.mtfMode === 'Custom (G/H)') {
-        r.add('1d'); r.add('1w');
-      } else {
-        const [t1, t2] = getAutoMtfTfs(tf);
-        r.add(t1); r.add(t2);
-      }
-    }
-    if (p.htfLine && p.htfLine !== 'Yok') r.add(String(p.htfLine));
-    return [...r];
+    if (p.mtf === false) return [];
+    const typ = String(p.mtf_typ ?? 'Auto');
+    const l1 = String(p.mtf_lvl1 ?? '1d');
+    const l2 = String(p.mtf_lvl2 ?? '1w');
+    const t1 = getMrcTf(tf, 1, typ, l1, l2);
+    const t2 = getMrcTf(tf, 2, typ, l1, l2);
+    return [...new Set([t1, t2])];
   },
-  compute(bars, p, ctx) {
+  compute(bars, p) {
     const o = computeMrc(bars, p);
-    let htf: ta.Series = new Array(bars.length).fill(NaN);
-    const h = String(p.htfLine ?? 'Yok');
-    if (h !== 'Yok' && ctx.htf[h]?.length && ctx.tf !== h) {
-      const hb = ctx.htf[h];
-      const ho = computeMrc(hb, p);
-      htf = ta.alignHtf(bars.map((b) => b.time), hb.map((b) => b.time), ho.meanline, HTF_SECONDS[h] ?? (() => 86400));
+    if (p.drawchannel === false) {
+      const empty = new Array(bars.length).fill(NaN);
+      return { ...o, meanline: empty, upband1: empty, loband1: empty, upband2: empty, loband2: empty };
     }
-    return { ...o, htf };
+    return { ...o };
   },
 };
