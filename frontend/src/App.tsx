@@ -1,0 +1,166 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { api, subscribeLive, toBars, type CandleResponse, type SymbolInfo } from './api';
+import ChartView, { type Tool } from './chart/ChartView';
+import { CustomIndicatorEditor, IndicatorPicker, SettingsPanel, TemplatesDialog } from './components/IndicatorUI';
+import MtfPanel from './components/MtfPanel';
+import Sidebar from './components/Sidebar';
+import { DrawToolbar, TIMEFRAMES, TopBar } from './components/Toolbars';
+import { getDefinition, newInstance, syncCustom } from './indicators/registry';
+import type { IndicatorResult } from './indicators/types';
+import { useAppState } from './store';
+import type { Bar } from './types';
+
+function mergeBars(old: Bar[], incoming: Bar[]): Bar[] {
+  if (!incoming.length) return old;
+  const map = new Map(old.map((b) => [b.time, b]));
+  incoming.forEach((b) => map.set(b.time, b));
+  return [...map.values()].sort((a, b) => a.time - b.time);
+}
+
+export default function App() {
+  const { state, update, synced } = useAppState();
+  const [symbols, setSymbols] = useState<SymbolInfo[]>([]);
+  const [bars, setBars] = useState<Bar[]>([]);
+  const [htf, setHtf] = useState<Record<string, Bar[]>>({});
+  const [status, setStatus] = useState('Yükleniyor…');
+  const [tool, setTool] = useState<Tool>('cursor');
+  const [drawColor, setDrawColor] = useState('#2962ff');
+  const [picker, setPicker] = useState(false);
+  const [customOpen, setCustomOpen] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [sideOpen, setSideOpen] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
+
+  useEffect(() => { syncCustom(state.customIndicators); }, [state.customIndicators]);
+  useEffect(() => { api.symbols().then(setSymbols).catch(() => undefined); }, []);
+
+  // Load main candles + subscribe to live updates
+  useEffect(() => {
+    let alive = true;
+    setStatus('Yükleniyor…');
+    api.candles(state.symbol, state.tf, state.provider).then((r: CandleResponse) => {
+      if (!alive) return;
+      const b = toBars(r);
+      setBars(b);
+      const src = r.derived_from ? `${r.provider} (${r.derived_from}→${r.tf})` : r.provider;
+      setStatus(`${src} · ${b.length} mum${r.market_open ? ' · Seans açık' : ''}`);
+    }).catch((e: Error) => alive && setStatus('Hata: ' + e.message));
+
+    const unsub = subscribeLive(state.symbol, state.tf, state.provider, (r) => {
+      if (alive) setBars((old) => mergeBars(old, toBars(r)));
+    });
+    return () => { alive = false; unsub(); };
+  }, [state.symbol, state.tf, state.provider, reloadTick]);
+
+  // Load extra timeframes required by active indicators (e.g. MRC 1d / 1w MTF)
+  const requiredHtf = useMemo(() => {
+    const s = new Set<string>();
+    for (const inst of state.indicators) {
+      if (!inst.visible) continue;
+      const def = getDefinition(inst.defId);
+      def?.requires?.(inst.params).forEach((t) => { if (t !== state.tf) s.add(t); });
+    }
+    return [...s].sort().join(',');
+  }, [state.indicators, state.tf]);
+
+  useEffect(() => {
+    if (!requiredHtf) { setHtf({}); return; }
+    let alive = true;
+    Promise.all(requiredHtf.split(',').map((t) => api.candles(state.symbol, t, state.provider).then((r) => [t, toBars(r)] as const)))
+      .then((entries) => alive && setHtf(Object.fromEntries(entries)))
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, [state.symbol, state.provider, requiredHtf, reloadTick]);
+
+  const results = useMemo(() => {
+    const out: Record<string, IndicatorResult | { error: string }> = {};
+    if (!bars.length) return out;
+    for (const inst of state.indicators) {
+      const def = getDefinition(inst.defId);
+      if (!def) { out[inst.uid] = { error: 'Tanım bulunamadı' }; continue; }
+      try { out[inst.uid] = def.compute(bars, inst.params, { tf: state.tf, htf }); }
+      catch (e) { out[inst.uid] = { error: (e as Error).message }; }
+    }
+    return out;
+  }, [bars, htf, state.indicators, state.tf]);
+
+  const selectSymbol = useCallback((sym: string) => {
+    update((s) => ({ symbol: sym, recent: [sym, ...s.recent.filter((x) => x !== sym)].slice(0, 25) }));
+    setSideOpen(false);
+  }, [update]);
+
+  const intraday = useMemo(() => !['1d', '1w', '1M'].includes(state.tf), [state.tf]);
+  void TIMEFRAMES;
+  const editInst = state.indicators.find((i) => i.uid === editing);
+  const mrcInst = state.indicators.find((i) => i.defId === 'mrc');
+
+  return (
+    <div className="app">
+      <TopBar
+        symbol={state.symbol} tf={state.tf} chartType={state.chartType} provider={state.provider}
+        showVolume={state.showVolume} synced={synced}
+        onMenu={() => setSideOpen((o) => !o)}
+        onTf={(tf) => update({ tf })}
+        onChartType={(chartType) => update({ chartType })}
+        onProvider={(provider) => update({ provider })}
+        onVolume={() => update((s) => ({ showVolume: !s.showVolume }))}
+        onIndicators={() => setPicker(true)}
+        onTemplates={() => setTemplatesOpen(true)}
+        onRefresh={() => setReloadTick((n) => n + 1)}
+      />
+      <div className="body">
+        <Sidebar
+          symbols={symbols} current={state.symbol} favorites={state.favorites} recent={state.recent}
+          open={sideOpen} onClose={() => setSideOpen(false)} onSelect={selectSymbol}
+          onToggleFav={(sym) => update((s) => ({
+            favorites: s.favorites.includes(sym) ? s.favorites.filter((x) => x !== sym) : [...s.favorites, sym],
+          }))}
+        />
+        <DrawToolbar tool={tool} onTool={setTool} color={drawColor} onColor={setDrawColor}
+          onClear={() => update((s) => ({ drawings: { ...s.drawings, [s.symbol]: [] } }))} />
+        <main className="center">
+          <ChartView
+            bars={bars} tf={state.tf} intraday={intraday} symbol={state.symbol}
+            chartType={state.chartType} showVolume={state.showVolume}
+            indicators={state.indicators} results={results}
+            drawings={state.drawings[state.symbol] ?? []} tool={tool} drawColor={drawColor}
+            onDrawingsChange={(d) => update((s) => ({ drawings: { ...s.drawings, [s.symbol]: d } }))}
+            onToolDone={() => setTool('cursor')}
+            onEditIndicator={setEditing}
+            onToggleIndicator={(uid) => update((s) => ({ indicators: s.indicators.map((i) => (i.uid === uid ? { ...i, visible: !i.visible } : i)) }))}
+            onRemoveIndicator={(uid) => { update((s) => ({ indicators: s.indicators.filter((i) => i.uid !== uid) })); if (editing === uid) setEditing(null); }}
+            status={status}
+          />
+          <MtfPanel mrcInst={mrcInst} currentTf={state.tf} bars={bars} htf={htf} />
+        </main>
+        {editInst && (
+          <SettingsPanel
+            inst={editInst}
+            onChange={(next) => update((s) => ({ indicators: s.indicators.map((i) => (i.uid === next.uid ? next : i)) }))}
+            onClose={() => setEditing(null)}
+            onRemove={() => { update((s) => ({ indicators: s.indicators.filter((i) => i.uid !== editInst.uid) })); setEditing(null); }}
+          />
+        )}
+      </div>
+      {picker && (
+        <IndicatorPicker
+          onAdd={(id) => { const d = getDefinition(id); if (d) update((s) => ({ indicators: [...s.indicators, newInstance(d)] })); setPicker(false); }}
+          onClose={() => setPicker(false)}
+          onCustom={() => { setPicker(false); setCustomOpen(true); }}
+        />
+      )}
+      {customOpen && (
+        <CustomIndicatorEditor list={state.customIndicators}
+          onSave={(customIndicators) => { syncCustom(customIndicators); update({ customIndicators }); }}
+          onClose={() => setCustomOpen(false)} />
+      )}
+      {templatesOpen && (
+        <TemplatesDialog templates={state.templates} current={state.indicators}
+          onSave={(templates) => update({ templates })}
+          onApply={(t) => { update({ indicators: t.indicators.map((i) => ({ ...i, uid: Math.random().toString(36).slice(2, 10) })) }); setTemplatesOpen(false); }}
+          onClose={() => setTemplatesOpen(false)} />
+      )}
+    </div>
+  );
+}
